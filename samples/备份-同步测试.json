@@ -1,0 +1,67 @@
+{
+  "app": "tizhou",
+  "version": 1,
+  "exportedAt": 1797055000000,
+  "banks": [
+    {
+      "id": "test-bank-sync-001",
+      "name": "同步测试题库",
+      "createdAt": 1797054000000,
+      "updatedAt": 1797054000000,
+      "questions": [
+        {
+          "id": "sync-q1",
+          "type": "single",
+          "stem": "同步测试：1 + 1 等于几？",
+          "options": [
+            { "key": "A", "text": "1" },
+            { "key": "B", "text": "2" },
+            { "key": "C", "text": "3" },
+            { "key": "D", "text": "4" }
+          ],
+          "answer": "B",
+          "explanation": "基础算术。",
+          "aiGenerated": false,
+          "seenCount": 5,
+          "correctCount": 4,
+          "wrong": true
+        },
+        {
+          "id": "sync-q2",
+          "type": "judge",
+          "stem": "同步测试：地球是圆的。",
+          "options": [],
+          "answer": "对",
+          "explanation": "",
+          "aiGenerated": false,
+          "seenCount": 2,
+          "correctCount": 2,
+          "wrong": false
+        }
+      ]
+    }
+  ],
+  "settings": {
+    "baseUrl": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "batchSize": 8
+  },
+  "theme": "light",
+  "progress": [
+    {
+      "bankId": "test-bank-sync-001",
+      "mode": "answer",
+      "config": {
+        "mode": "answer",
+        "order": "seq",
+        "scope": "all",
+        "shuffleOptions": false,
+        "examCount": 20,
+        "examMinutes": 30
+      },
+      "queueIds": ["sync-q1", "sync-q2"],
+      "index": 1,
+      "updatedAt": 1797054500000
+    }
+  ]
+}

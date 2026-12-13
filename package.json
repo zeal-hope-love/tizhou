@@ -1,0 +1,74 @@
+{
+  "name": "tizhou",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "description": "题舟 - 上传题库，AI 补全答案，三种模式高效复习",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:single": "tsc --noEmit && vite build --mode single",
+    "preview": "vite preview",
+    "proxy": "node server/proxy.mjs",
+    "electron:dev": "npm run build:single && electron .",
+    "electron:start": "electron .",
+    "electron:build": "npm run build:single && electron-builder --win"
+  },
+  "dependencies": {
+    "lucide-react": "^0.474.0",
+    "mammoth": "^1.9.0",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "~5.7.3",
+    "vite": "^6.1.0",
+    "vite-plugin-singlefile": "^2.2.0"
+  },
+  "build": {
+    "appId": "com.tizhou.app",
+    "productName": "题舟",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "dist-single/**/*",
+      "build/icon.png",
+      "package.json",
+      "!node_modules/**/*",
+      "!dist/**/*"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "题舟-${version}-便携版.${ext}"
+    },
+    "nsis": {
+      "artifactName": "题舟-${version}-安装包.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "题舟",
+      "createDesktopShortcut": true
+    }
+  }
+}
