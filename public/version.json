@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "publishedAt": "2026-12-12",
-  "notes": "首个桌面版：题库导入与文件夹整理、AI 补全缺失答案、答题 / 背题 / 模拟考试、备份合并导入。",
-  "downloadUrl": "https://37p8rybltiub2vleof7.traesite.cn/"
+  "publishedAt": "2026-12-13",
+  "notes": "三端同步：网页版、Windows 桌面版、HarmonyOS 版。新增关于页与版本检查；手机端底部导航加入「关于」。Windows 安装包与鸿蒙 HAP 已在 GitHub Releases 提供下载。",
+  "downloadUrl": "https://github.com/zeal-hope-love/tizhou/releases/latest"
 }

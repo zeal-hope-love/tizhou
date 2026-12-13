@@ -29,6 +29,7 @@ interface Window {
   tizhouHarmony?: {
     setTheme: (theme: 'light' | 'dark') => void
     checkUpdate: (requestId: string) => void
+    openExternal?: (url: string) => void
   }
   __tizhouUpdateResult?: (payload: HarmonyUpdatePayload) => void
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
@@ -28,12 +28,24 @@ interface Props {
 
 type Phase = 'checking' | 'latest' | 'available' | 'error'
 
+const REPO_URL = 'https://github.com/zeal-hope-love/tizhou'
+
 const formatTime = (at: number) =>
   new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 
 export function AboutPage({ onBack, onShowIntro }: Props) {
   const platform = detectPlatform()
   const canCheckUpdate = supportsUpdateCheck(platform)
+
+  // 鸿蒙 WebView 内 target="_blank" 不会自动开新窗口，交给原生用系统浏览器打开
+  const openExternal = (event: MouseEvent<HTMLAnchorElement>, url: string) => {
+    const bridge = window.tizhouHarmony
+    if (bridge?.openExternal) {
+      event.preventDefault()
+      bridge.openExternal(url)
+    }
+  }
+
   const [phase, setPhase] = useState<Phase>('checking')
   const [remote, setRemote] = useState<RemoteVersion | null>(null)
   const [error, setError] = useState('')
@@ -153,6 +165,9 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
                   href={remote.downloadUrl || APP_SITE_URL}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(event) =>
+                    openExternal(event, remote.downloadUrl || APP_SITE_URL)
+                  }
                 >
                   <Download size={15} /> 获取新版本
                 </a>
@@ -204,7 +219,9 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
           <h2>
             <Sparkles size={18} /> 更多
           </h2>
-          <p className="muted small">网页版与桌面版共用同一套本地数据格式，可通过备份包同步。</p>
+          <p className="muted small">
+            网页版、桌面版与鸿蒙版共用同一套本地数据格式，可通过备份包同步。
+          </p>
         </div>
         <div className="about-links">
           <a
@@ -212,8 +229,18 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
             href={APP_SITE_URL}
             target="_blank"
             rel="noreferrer"
+            onClick={(event) => openExternal(event, APP_SITE_URL)}
           >
             <ExternalLink size={15} /> 访问网页版
+          </a>
+          <a
+            className="btn btn-ghost btn-sm"
+            href={REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(event) => openExternal(event, REPO_URL)}
+          >
+            <ExternalLink size={15} /> GitHub 源码
           </a>
           <button className="btn btn-ghost btn-sm" onClick={onShowIntro}>
             <Sparkles size={15} /> 查看功能介绍

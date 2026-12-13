@@ -6,7 +6,7 @@
 
 **上传题库，AI 补齐答案，三种模式高效复习的本地优先学习工具**
 
-[在线体验](https://37p8rybltiub2vleof7.traesite.cn) · [下载 Windows 版](https://github.com/zeal-hope-love/tizhou/releases/latest) · [鸿蒙版仓库](https://github.com/zeal-hope-love/tizhou-harmony)
+[作品介绍](https://37pfcv8y1ujb9loz0en.traesite.cn) · [在线体验](https://37p8rybltiub2vleof7.traesite.cn) · [下载 Windows 版](https://github.com/zeal-hope-love/tizhou/releases/latest) · [鸿蒙版仓库](https://github.com/zeal-hope-love/tizhou-harmony)
 
 </div>
 
@@ -23,6 +23,8 @@
 ## 在线体验
 
 直接打开：<https://37p8rybltiub2vleof7.traesite.cn>
+
+产品介绍页（功能、截图与下载入口）：<https://37pfcv8y1ujb9loz0en.traesite.cn>
 
 网页版无需安装，数据保存在浏览器本地（localStorage），关闭页面不丢失；换设备时用「设置 → 数据备份」导出 JSON，再到新设备合并导入。
 
