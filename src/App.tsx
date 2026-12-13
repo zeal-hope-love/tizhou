@@ -40,6 +40,7 @@ import { ImportPage } from './pages/ImportPage'
 import { PracticePage } from './pages/PracticePage'
 import { ExamPage } from './pages/ExamPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { SyncPage } from './pages/SyncPage'
 import { AboutPage } from './pages/AboutPage'
 import { WelcomeIntro } from './components/WelcomeIntro'
 import { useToast } from './components/Toast'
@@ -275,7 +276,7 @@ export function App() {
     })
   }
 
-  const restoreBackup = (result: {
+  const applyMergedData = (result: {
     banks: Bank[]
     folders: Folder[]
     progress: Record<string, PracticeProgress>
@@ -293,6 +294,15 @@ export function App() {
         batchSize: patch.batchSize ?? prev.batchSize,
       }))
     }
+  }
+
+  const restoreBackup = (result: {
+    banks: Bank[]
+    folders: Folder[]
+    progress: Record<string, PracticeProgress>
+    settings?: Partial<AISettings>
+  }) => {
+    applyMergedData(result)
     toast('备份已合并导入', 'ok')
   }
 
@@ -508,7 +518,21 @@ export function App() {
         onRestore={restoreBackup}
         onThemeChange={setTheme}
         onShowIntro={() => setIntroOpen(true)}
+        onOpenSync={() => setView({ name: 'sync' })}
         onBack={() => setView({ name: 'banks' })}
+      />
+    )
+  } else if (view.name === 'sync') {
+    page = (
+      <SyncPage
+        banks={banks}
+        folders={folders}
+        progress={progress}
+        onBack={() => setView({ name: 'settings' })}
+        onApply={(result) => {
+          applyMergedData(result)
+          toast('设备同步完成', 'ok')
+        }}
       />
     )
   } else if (view.name === 'about') {
@@ -523,7 +547,7 @@ export function App() {
   const banksActive =
     view.name === 'banks' || view.name === 'bank' || view.name === 'practice'
   const activeTab =
-    view.name === 'settings'
+    view.name === 'settings' || view.name === 'sync'
       ? 2
       : view.name === 'about'
         ? 3
@@ -574,7 +598,7 @@ export function App() {
             <span className="nav-text">导入</span>
           </button>
           <button
-            className={`nav-item${view.name === 'settings' ? ' active' : ''}`}
+            className={`nav-item${view.name === 'settings' || view.name === 'sync' ? ' active' : ''}`}
             onClick={() => setView({ name: 'settings' })}
             title={sidebar.collapsed ? '设置' : undefined}
           >

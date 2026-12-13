@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import {
   ArrowDownToLine,
   ArrowLeft,
+  ArrowRightLeft,
   ArrowUpFromLine,
   DatabaseZap,
   Eye,
@@ -45,6 +46,7 @@ interface Props {
   }) => void
   onThemeChange: (theme: 'light' | 'dark') => void
   onShowIntro: () => void
+  onOpenSync: () => void
   onBack: () => void
 }
 
@@ -74,6 +76,7 @@ export function SettingsPage({
   onRestore,
   onThemeChange,
   onShowIntro,
+  onOpenSync,
   onBack,
 }: Props) {
   const toast = useToast()
@@ -309,6 +312,9 @@ export function SettingsPage({
             >
               <ArrowDownToLine size={16} /> {importing ? '解析中…' : '导入备份并合并'}
             </button>
+            <button className="btn btn-ghost" onClick={onOpenSync}>
+              <ArrowRightLeft size={16} /> 局域网设备同步
+            </button>
             <input
               ref={fileInputRef}
               type="file"
@@ -330,6 +336,10 @@ export function SettingsPage({
             <li>
               <DatabaseZap size={15} />
               合并按 ID 对齐：内容取更新时间较新的一方，做题次数取最大值，错题取并集，不删除本机独有题目。
+            </li>
+            <li>
+              <ArrowRightLeft size={15} />
+              同一 Wi-Fi 下可两台设备直连同步，无需导出文件；数据点对点传输，不经过服务器。
             </li>
           </ul>
         </section>

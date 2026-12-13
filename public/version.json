@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
   "publishedAt": "2026-12-13",
-  "notes": "三端同步：网页版、Windows 桌面版、HarmonyOS 版。新增关于页与版本检查；手机端底部导航加入「关于」。Windows 安装包与鸿蒙 HAP 已在 GitHub Releases 提供下载。",
+  "notes": "新增局域网直连同步：同一 Wi-Fi 下两台设备用连接码建立 WebRTC 点对点通道，自动双向合并，题库不经过服务器。三端同步发布：网页版、Windows 桌面版、HarmonyOS 版。",
   "downloadUrl": "https://github.com/zeal-hope-love/tizhou/releases/latest"
 }

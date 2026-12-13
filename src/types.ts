@@ -79,4 +79,5 @@ export type View =
       }
     }
   | { name: 'settings' }
+  | { name: 'sync' }
   | { name: 'about' }

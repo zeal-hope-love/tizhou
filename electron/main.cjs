@@ -15,6 +15,9 @@ const UPDATE_MANIFEST_URL = 'https://37p8rybltiub2vleof7.traesite.cn/version.jso
 
 app.setName(APP_NAME)
 
+// 局域网同步：使用真实局域网 IP 作为 WebRTC 候选，避免部分网络下 mDNS 无法解析
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns')
+
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
