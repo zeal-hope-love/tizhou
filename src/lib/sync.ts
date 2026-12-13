@@ -40,6 +40,11 @@ const CODE_PREFIX = 'TZ1'
 const CHUNK_SIZE = 12000
 const EXCHANGE_TIMEOUT = 30_000
 
+// 仅用于辅助穿透；同一局域网下会优先使用主机候选地址
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] },
+]
+
 export function detectDeviceName(): string {
   if (window.tizhouDesktop) return 'Windows 桌面版'
   if (window.tizhouHarmony) return '鸿蒙设备'
@@ -160,7 +165,7 @@ export class SyncPeer {
 
   private ensurePeer(initiator: boolean): RTCPeerConnection {
     if (this.pc) return this.pc
-    const pc = new RTCPeerConnection({ iceServers: [] })
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS })
     pc.onconnectionstatechange = () => {
       console.info(`[tizhou-sync] connection ${pc.connectionState}`)
       if (this.closed) return
@@ -168,7 +173,7 @@ export class SyncPeer {
       if (state === 'connected') {
         this.callbacks.onLinkState('connected')
       } else if (state === 'failed') {
-        this.callbacks.onLinkState('failed', '连接失败，请确认两台设备在同一 Wi-Fi 下')
+        this.callbacks.onLinkState('failed', '连接失败：请让两台设备连接同一个 Wi-Fi（手机开热点时建议改用路由 Wi-Fi）')
       } else if (state === 'disconnected') {
         this.callbacks.onLinkState('connecting', '连接中断，正在尝试恢复…')
       } else if (state === 'closed') {
