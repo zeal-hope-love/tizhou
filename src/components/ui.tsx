@@ -9,9 +9,9 @@ export function TypeBadge({ type }: { type: QType }) {
 
 export function AIBadge({ compact }: { compact?: boolean }) {
   return (
-    <span className="badge badge-ai" title="AI 生成答案，仅供参考">
+    <span className="badge badge-ai" title="由 AI 生成或校对，仅供参考">
       <Sparkles size={12} />
-      {compact ? 'AI' : 'AI 生成 · 仅供参考'}
+      {compact ? 'AI' : 'AI 整理 · 仅供参考'}
     </span>
   )
 }

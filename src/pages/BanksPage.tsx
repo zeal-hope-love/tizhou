@@ -227,7 +227,7 @@ export function BanksPage({
           <OverviewStat label="已练题" value={totalSeen} />
           <OverviewStat label="总正确率" value={`${overallAccuracy}%`} />
           <OverviewStat label="错题" value={totalWrong} accent="err" />
-          <OverviewStat label="AI 补全" value={totalAI} accent="ai" />
+          <OverviewStat label="AI 整理" value={totalAI} accent="ai" />
           <OverviewStat label="文件夹" value={folders.length} />
         </div>
 

@@ -1,10 +1,10 @@
 {
   "name": "tizhou",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "electron/main.cjs",
-  "description": "题舟 - 上传题库，AI 补全答案，三种模式高效复习",
+  "description": "题舟 - 本地优先题库复习工具，AI Agent 直接整理题库",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -16,9 +16,12 @@
     "electron:build": "npm run build:single && electron-builder --win"
   },
   "dependencies": {
+    "@types/qrcode": "^1.5.6",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.474.0",
     "mammoth": "^1.9.0",
     "pdfjs-dist": "^4.10.38",
+    "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "xlsx": "^0.18.5"
@@ -52,11 +55,15 @@
       "target": [
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ]
     },

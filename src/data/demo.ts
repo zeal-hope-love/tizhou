@@ -19,6 +19,7 @@ function q(
     options,
     answer,
     explanation,
+    tip: '',
     aiGenerated: false,
     seenCount: 0,
     correctCount: 0,

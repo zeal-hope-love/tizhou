@@ -26,7 +26,9 @@ export async function parseFile(file: File): Promise<ParseResult> {
   } else if (ext === 'pdf') {
     const text = await extractPdfText(data)
     if (text.replace(/\s/g, '').length < 20) {
-      throw new Error('没有从 PDF 中提取到文字，可能是扫描件或图片型 PDF，暂不支持')
+      throw new Error(
+        '这个 PDF 没有文字层（图片型或扫描件），暂时无法识别。请改用文字版 PDF，或先把内容转成 Word / Excel / 文本后再导入。',
+      )
     }
     questions = parseTextQuestions(text)
   } else if (ext === 'txt' || ext === 'md') {
@@ -47,7 +49,7 @@ export async function parseFile(file: File): Promise<ParseResult> {
   const warnings: string[] = []
   const missing = questions.filter((q) => !q.answer).length
   if (missing > 0) {
-    warnings.push(`${missing} 道题未识别到答案，可在预览中编辑或使用 AI 补全`)
+    warnings.push(`${missing} 道题未识别到答案，可在预览中逐题编辑补充`)
   }
   return { sourceName: name, questions, warnings }
 }

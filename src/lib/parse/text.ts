@@ -1,5 +1,5 @@
 import type { QOption, QType, QuestionDraft } from '../../types'
-import { normalizeJudge, sanitizeAnswer } from '../utils'
+import { sanitizeAnswer } from '../utils'
 
 const QUESTION_START =
   /^\s*(?:第\s*\d{1,3}\s*题[.、．:：]?|\d{1,3}\s*[.、．)）:：]|[（(]\s*\d{1,3}\s*[)）])\s*/
@@ -49,9 +49,15 @@ export function inferType(stem: string, options: QOption[], answer: string): QTy
     if (letters && new Set(letters).size > 1) return 'multiple'
     return 'single'
   }
-  if (/^(对|错|正确|错误|√|×|T|F|true|false|是|否)$/i.test(ans) && normalizeJudge(ans)) {
-    return 'judge'
-  }
+  // 答案看起来是判断词时优先按判断题处理，容忍括号、标点和「正确的」这类写法
+  const bare = ans
+    .replace(/^[（(【\[]\s*/, '')
+    .replace(/\s*[）)】\]]$/, '')
+    .replace(/[。.，,；;！!？?\s]+$/, '')
+  const judgeAnswer = /^(?:正确|错误|对|错|√|×|✓|✗|是|否|T|F|true|false|yes|no|y|n)(?:的|了)?$/i
+  if (bare.length <= 4 && judgeAnswer.test(bare)) return 'judge'
+  // 题干明确是判断题（含「判断」「是否正确」等提示），答案缺失或很短时也按判断题处理
+  if (/判断|是否正确|对错/.test(stem) && bare.length <= 4) return 'judge'
   if (/_{2,}|（\s*）|\(\s*\)/.test(stem)) return 'fill'
   if (ans && ans.length <= 16) return 'fill'
   return 'short'

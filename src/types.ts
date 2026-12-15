@@ -1,5 +1,8 @@
 export type QType = 'single' | 'multiple' | 'judge' | 'fill' | 'short'
 
+/** 主题偏好：跟随系统 / 浅色 / 深色 */
+export type ThemeMode = 'light' | 'dark' | 'system'
+
 export interface QOption {
   key: string
   text: string
@@ -11,11 +14,14 @@ export interface QuestionDraft {
   options: QOption[]
   answer: string
   explanation: string
+  /** 记忆技巧，可由 Agent 生成，也可以手动补充 */
+  tip?: string
 }
 
 export interface Question extends QuestionDraft {
   id: string
   aiGenerated: boolean
+  tip: string
   seenCount: number
   correctCount: number
   wrong: boolean
@@ -36,11 +42,13 @@ export interface Folder {
   createdAt: number
 }
 
-export interface AISettings {
-  baseUrl: string
-  apiKey: string
-  model: string
-  batchSize: number
+export interface AppSettings {
+  /** 桌面版本地 Agent 接口是否启用（默认开启） */
+  agentEnabled: boolean
+  /** 答题练习中，单选/判断题选中后是否立即判分（默认开启） */
+  instantJudge: boolean
+  /** 局域网同步总开关（默认关闭） */
+  syncEnabled: boolean
 }
 
 export interface PracticeConfig {

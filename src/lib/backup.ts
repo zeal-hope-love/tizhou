@@ -1,14 +1,12 @@
-import type { AISettings, Bank, Folder, PracticeProgress, Question } from '../types'
+import type { Bank, Folder, PracticeProgress, Question } from '../types'
 import { normalizeBank } from '../storage'
 
 export interface BackupFile {
   app: 'tizhou'
-  version: 1
+  version: number
   exportedAt: number
   banks: Bank[]
   folders?: Folder[]
-  settings?: Partial<Omit<AISettings, 'apiKey'>>
-  theme?: 'light' | 'dark'
   progress?: PracticeProgress[]
 }
 
@@ -27,7 +25,20 @@ export interface MergeResult {
   folders: Folder[]
   progress: Record<string, PracticeProgress>
   summary: MergeSummary
-  settings?: Partial<AISettings>
+}
+
+/** 导出时的内容选择，未传的字段按“全选”处理 */
+export interface ExportOptions {
+  /** 只导出这些题库；不传表示全部题库 */
+  bankIds?: string[]
+  includeProgress?: boolean
+}
+
+/** 导入时的内容选择，未传的字段按“全选”处理 */
+export interface ImportOptions {
+  /** 只导入这些题库；不传表示全部题库 */
+  bankIds?: string[]
+  includeProgress?: boolean
 }
 
 const CONTENT_KEYS = [
@@ -36,6 +47,7 @@ const CONTENT_KEYS = [
   'options',
   'answer',
   'explanation',
+  'tip',
   'aiGenerated',
 ] as const
 
@@ -48,6 +60,7 @@ function contentOf(q: Question): Content {
     options: q.options.map((o) => ({ ...o })),
     answer: q.answer,
     explanation: q.explanation,
+    tip: q.tip,
     aiGenerated: q.aiGenerated,
   }
 }
@@ -55,45 +68,139 @@ function contentOf(q: Question): Content {
 export function buildBackup(
   banks: Bank[],
   folders: Folder[],
-  settings: AISettings,
-  theme: 'light' | 'dark',
   progress: Record<string, PracticeProgress>,
+  options: ExportOptions = {},
 ): BackupFile {
-  return {
+  const idSet = options.bankIds ? new Set(options.bankIds) : null
+  const selectedBanks = idSet ? banks.filter((b) => idSet.has(b.id)) : banks
+  const selectedIds = new Set(selectedBanks.map((b) => b.id))
+  const usedFolderIds = new Set(
+    selectedBanks.map((b) => b.folderId).filter((id): id is string => Boolean(id)),
+  )
+
+  const backup: BackupFile = {
     app: 'tizhou',
-    version: 1,
+    version: 2,
     exportedAt: Date.now(),
-    banks,
-    folders,
-    settings: {
-      baseUrl: settings.baseUrl,
-      model: settings.model,
-      batchSize: settings.batchSize,
-    },
-    theme,
-    progress: Object.values(progress),
+    banks: selectedBanks,
   }
+
+  if (usedFolderIds.size) {
+    backup.folders = folders.filter((f) => usedFolderIds.has(f.id))
+  }
+  if (options.includeProgress !== false) {
+    backup.progress = Object.values(progress).filter((p) => selectedIds.has(p.bankId))
+  }
+  return backup
 }
 
 export function downloadBackup(backup: BackupFile): void {
-  const blob = new Blob([JSON.stringify(backup, null, 2)], {
-    type: 'application/json',
-  })
-  const url = URL.createObjectURL(blob)
+  const text = JSON.stringify(backup, null, 2)
   const now = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   const name = `题舟备份-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(
     now.getDate(),
   )}-${pad(now.getHours())}${pad(now.getMinutes())}.json`
+
+  // 鸿蒙 WebView 的 blob 下载不可靠，交给原生直接写文件
+  const bridge = window.tizhouHarmony
+  if (bridge?.saveBackup) {
+    bridge.saveBackup(text, name)
+    return
+  }
+
+  const blob = new Blob([text], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
   a.download = name
   a.click()
-  URL.revokeObjectURL(url)
+  // 延迟释放，避免部分 WebView 下载器还没读取就失效
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
-export function parseBackup(text: string): BackupFile {
-  let json: unknown
+/** 是否由鸿蒙原生接管备份文件选择（WebView 的 file input 在部分版本不可用） */
+export function hasNativeBackupPicker(): boolean {
+  return Boolean(window.tizhouHarmony?.pickBackup)
+}
+
+/**
+ * 鸿蒙端导入：由原生拉起系统文件选择器并读取文件，
+ * 返回 null 表示用户取消。正文可能分片回传，这里按顺序拼接。
+ */
+export function pickBackupText(): Promise<string | null> {
+  const bridge = window.tizhouHarmony
+  const pick = bridge?.pickBackup
+  if (!bridge || !pick) {
+    return Promise.reject(new Error('当前环境不支持原生文件选择'))
+  }
+  return new Promise((resolve, reject) => {
+    let chunks: string[] = []
+    let timer = 0
+    const cleanup = () => {
+      window.clearTimeout(timer)
+      window.__tizhouBackupStart = undefined
+      window.__tizhouBackupChunk = undefined
+      window.__tizhouBackupText = undefined
+    }
+    const finish = (payload: HarmonyBackupPayload) => {
+      const text = chunks.join('')
+      cleanup()
+      if (payload.ok) {
+        resolve(text)
+      } else if (payload.canceled) {
+        resolve(null)
+      } else {
+        reject(new Error(payload.error || '读取备份文件失败'))
+      }
+    }
+    window.__tizhouBackupStart = () => {
+      chunks = []
+    }
+    window.__tizhouBackupChunk = (chunk: string) => {
+      chunks.push(chunk)
+    }
+    window.__tizhouBackupText = finish
+    timer = window.setTimeout(() => {
+      cleanup()
+      reject(new Error('读取备份超时，请重试'))
+    }, 120000)
+    try {
+      pick.call(bridge)
+    } catch (err) {
+      cleanup()
+      reject(err instanceof Error ? err : new Error('无法打开文件选择器'))
+    }
+  })
+}
+
+/**
+ * 判断一个 JSON 是「题库备份」还是「Agent 题库导入」：
+ * 备份带进度/文件夹/时间戳/做题统计，走合并恢复；其余走题目追加/回写。
+ */
+export function looksLikeBackup(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  const obj = input as Record<string, unknown>
+  if (obj.mode === 'update' || obj.mode === 'replace') return false
+  if (Array.isArray(obj.progress) || Array.isArray(obj.folders)) return true
+  if (!Array.isArray(obj.banks)) return false
+  return obj.banks.some((rawBank) => {
+    if (!rawBank || typeof rawBank !== 'object') return false
+    const bank = rawBank as Record<string, unknown>
+    if (typeof bank.updatedAt === 'number' || typeof bank.createdAt === 'number') {
+      return true
+    }
+    const questions = Array.isArray(bank.questions) ? bank.questions : []
+    return questions.some(
+      (rawQuestion) =>
+        Boolean(rawQuestion) &&
+        typeof rawQuestion === 'object' &&
+        typeof (rawQuestion as Record<string, unknown>).seenCount === 'number',
+    )
+  })
+}
+
+export function parseBackup(text: string): BackupFile {  let json: unknown
   try {
     json = JSON.parse(text)
   } catch {
@@ -102,68 +209,77 @@ export function parseBackup(text: string): BackupFile {
 
   let banksRaw: unknown[] = []
   let folders: Folder[] | undefined
-  let settings: Partial<AISettings> | undefined
-  let theme: 'light' | 'dark' | undefined
   let progress: PracticeProgress[] | undefined
   let exportedAt = Date.now()
 
   if (Array.isArray(json)) {
-    banksRaw = json
+    const first = json[0]
+    const firstRecord =
+      first && typeof first === 'object' ? (first as Record<string, unknown>) : null
+    if (firstRecord && Array.isArray(firstRecord.questions)) {
+      banksRaw = json
+    } else {
+      banksRaw = [{ name: '导入题库', questions: json }]
+    }
   } else if (json && typeof json === 'object') {
     const obj = json as Record<string, unknown>
     if (Array.isArray(obj.banks)) {
       banksRaw = obj.banks
-      if (typeof obj.exportedAt === 'number') exportedAt = obj.exportedAt
-      if (Array.isArray(obj.folders)) {
-        folders = obj.folders
-          .filter(
-            (f): f is Folder =>
-              Boolean(f) &&
-              typeof f === 'object' &&
-              typeof (f as Folder).id === 'string' &&
-              typeof (f as Folder).name === 'string',
-          )
-          .map((f) => ({
-            id: f.id,
-            name: f.name,
-            createdAt: typeof f.createdAt === 'number' ? f.createdAt : Date.now(),
-          }))
-      }
-      if (obj.settings && typeof obj.settings === 'object') {
-        const s = obj.settings as Record<string, unknown>
-        settings = {
-          baseUrl: typeof s.baseUrl === 'string' ? s.baseUrl : undefined,
-          model: typeof s.model === 'string' ? s.model : undefined,
-          batchSize: typeof s.batchSize === 'number' ? s.batchSize : undefined,
-        }
-      }
-      if (obj.theme === 'light' || obj.theme === 'dark') theme = obj.theme
-      if (Array.isArray(obj.progress)) {
-        progress = obj.progress.filter(
-          (p): p is PracticeProgress =>
-            Boolean(p) &&
-            typeof p === 'object' &&
-            typeof (p as PracticeProgress).bankId === 'string' &&
-            Array.isArray((p as PracticeProgress).queueIds),
-        )
-      }
-    } else if ('questions' in obj && typeof obj.name === 'string') {
-      banksRaw = [obj]
+    } else if (Array.isArray(obj.questions) || Array.isArray(obj.items)) {
+      // 兼容 Agent 简写：{ target: { bank }, questions: [...] }
+      const target =
+        obj.target && typeof obj.target === 'object'
+          ? (obj.target as Record<string, unknown>)
+          : null
+      const name =
+        (target && typeof target.bank === 'string' && target.bank.trim()) ||
+        (typeof obj.name === 'string' && obj.name.trim()) ||
+        '导入题库'
+      banksRaw = [
+        {
+          name,
+          questions: Array.isArray(obj.questions) ? obj.questions : obj.items,
+        },
+      ]
     } else {
-      throw new Error('备份文件格式不正确：未找到题库数据')
+      throw new Error('文件格式不正确：未找到题库数据')
+    }
+
+    if (typeof obj.exportedAt === 'number') exportedAt = obj.exportedAt
+    if (Array.isArray(obj.folders)) {
+      folders = obj.folders
+        .filter(
+          (f): f is Folder =>
+            Boolean(f) &&
+            typeof f === 'object' &&
+            typeof (f as Folder).id === 'string' &&
+            typeof (f as Folder).name === 'string',
+        )
+        .map((f) => ({
+          id: f.id,
+          name: f.name,
+          createdAt: typeof f.createdAt === 'number' ? f.createdAt : Date.now(),
+        }))
+    }
+    if (Array.isArray(obj.progress)) {
+      progress = obj.progress.filter(
+        (p): p is PracticeProgress =>
+          Boolean(p) &&
+          typeof p === 'object' &&
+          typeof (p as PracticeProgress).bankId === 'string' &&
+          Array.isArray((p as PracticeProgress).queueIds),
+      )
     }
   }
 
-  if (!banksRaw.length) throw new Error('备份文件里没有题库')
+  if (!banksRaw.length) throw new Error('文件里没有题库')
   const banks = banksRaw.map((b) => normalizeBank(b as Partial<Bank>))
   return {
     app: 'tizhou',
-    version: 1,
+    version: 2,
     exportedAt,
     banks,
     folders,
-    settings,
-    theme,
     progress,
   }
 }
@@ -173,6 +289,7 @@ export function mergeBackup(
   currentFolders: Folder[],
   currentProgress: Record<string, PracticeProgress>,
   backup: BackupFile,
+  options: ImportOptions = {},
 ): MergeResult {
   const summary: MergeSummary = {
     addedBanks: 0,
@@ -184,9 +301,19 @@ export function mergeBackup(
     totalBanks: 0,
   }
 
+  const idSet = options.bankIds ? new Set(options.bankIds) : null
+  const incomingBanks = idSet
+    ? backup.banks.filter((b) => idSet.has(b.id))
+    : backup.banks
+  const incomingIds = new Set(incomingBanks.map((b) => b.id))
+
+  // 只补齐被选中题库真正用到的文件夹，避免带进无关的空文件夹
+  const usedFolderIds = new Set(
+    incomingBanks.map((b) => b.folderId).filter((id): id is string => Boolean(id)),
+  )
   const folderMap = new Map(currentFolders.map((f) => [f.id, f]))
   for (const folder of backup.folders ?? []) {
-    if (!folderMap.has(folder.id)) {
+    if (usedFolderIds.has(folder.id) && !folderMap.has(folder.id)) {
       folderMap.set(folder.id, folder)
       summary.addedFolders += 1
     }
@@ -194,7 +321,7 @@ export function mergeBackup(
 
   const bankMap = new Map(currentBanks.map((b) => [b.id, b]))
 
-  for (const raw of backup.banks) {
+  for (const raw of incomingBanks) {
     const incoming = normalizeBank(raw)
     const existing = bankMap.get(incoming.id)
 
@@ -241,11 +368,14 @@ export function mergeBackup(
   }
 
   const progress: Record<string, PracticeProgress> = { ...currentProgress }
-  for (const p of backup.progress ?? []) {
-    const current = progress[p.bankId]
-    if (!current || p.updatedAt > current.updatedAt) {
-      progress[p.bankId] = p
-      summary.progressUpdated += 1
+  if (options.includeProgress !== false) {
+    for (const p of backup.progress ?? []) {
+      if (!incomingIds.has(p.bankId)) continue
+      const current = progress[p.bankId]
+      if (!current || p.updatedAt > current.updatedAt) {
+        progress[p.bankId] = p
+        summary.progressUpdated += 1
+      }
     }
   }
 
@@ -254,6 +384,5 @@ export function mergeBackup(
     folders: Array.from(folderMap.values()),
     progress,
     summary,
-    settings: backup.settings,
   }
 }

@@ -14,7 +14,6 @@ import {
   Trash2,
 } from 'lucide-react'
 import type {
-  AISettings,
   Bank,
   PracticeConfig,
   PracticeProgress,
@@ -29,7 +28,6 @@ import {
   truncate,
   uid,
 } from '../lib/utils'
-import { fillMissingAnswers } from '../lib/ai'
 import { Modal } from '../components/Modal'
 import { QuestionEditor } from '../components/QuestionEditor'
 import { TypeBadge, AIBadge, MissingBadge, Progress } from '../components/ui'
@@ -37,7 +35,6 @@ import { useToast } from '../components/Toast'
 
 interface Props {
   bank: Bank
-  settings: AISettings
   progress?: PracticeProgress
   onBack: () => void
   onStart: (config: PracticeConfig) => void
@@ -72,7 +69,6 @@ function formatClock(seconds: number): string {
 
 export function BankDetailPage({
   bank,
-  settings,
   progress,
   onBack,
   onStart,
@@ -96,14 +92,11 @@ export function BankDetailPage({
   const [deleteBankOpen, setDeleteBankOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | Question['type']>('all')
-  const [aiBusy, setAiBusy] = useState(false)
-  const [aiProgress, setAiProgress] = useState({ done: 0, total: 0 })
 
   const total = bank.questions.length
   const seen = bank.questions.filter((q) => q.seenCount > 0).length
   const wrong = bank.questions.filter((q) => q.wrong).length
   const aiCount = bank.questions.filter((q) => q.aiGenerated).length
-  const missing = bank.questions.filter((q) => !q.answer)
   const objectiveCount = bank.questions.filter((q) => isObjective(q.type)).length
 
   const resumeTotal = progress
@@ -149,13 +142,14 @@ export function BankDetailPage({
     onStart(config)
   }
 
-  const saveQuestion = (draft: QuestionDraft, aiUsed: boolean) => {
+  const saveQuestion = (draft: QuestionDraft) => {
     if (!editing) return
     if (editing.id === 'new') {
       const q: Question = {
         ...draft,
+        tip: draft.tip ?? '',
         id: uid(),
-        aiGenerated: aiUsed,
+        aiGenerated: false,
         seenCount: 0,
         correctCount: 0,
         wrong: false,
@@ -167,7 +161,7 @@ export function BankDetailPage({
         ...bank,
         updatedAt: Date.now(),
         questions: bank.questions.map((q) =>
-          q.id === editing.id ? { ...q, ...draft, aiGenerated: aiUsed || q.aiGenerated } : q,
+          q.id === editing.id ? { ...q, ...draft, tip: draft.tip ?? q.tip } : q,
         ),
       })
       toast('已保存修改', 'ok')
@@ -184,46 +178,6 @@ export function BankDetailPage({
     })
     setDeleteQid(null)
     toast('已删除题目', 'ok')
-  }
-
-  const handleAIFill = async () => {
-    if (!missing.length) return
-    setAiBusy(true)
-    setAiProgress({ done: 0, total: missing.length })
-    try {
-      const { results, errors } = await fillMissingAnswers(
-        settings,
-        missing.map((q) => ({
-          id: q.id,
-          type: q.type,
-          stem: q.stem,
-          options: q.options,
-          answer: q.answer,
-        })),
-        (done, totalCount) => setAiProgress({ done, total: totalCount }),
-      )
-      if (results.length) {
-        const byId = new Map(results.map((r) => [r.id, r]))
-        const questions = bank.questions.map((q) => {
-          const hit = byId.get(q.id)
-          if (!hit) return q
-          return {
-            ...q,
-            answer: hit.answer,
-            explanation: hit.explanation || q.explanation,
-            type: hit.type ?? q.type,
-            aiGenerated: true,
-          }
-        })
-        onUpdateBank({ ...bank, questions, updatedAt: Date.now() })
-        toast(`AI 已补全 ${results.length} 道题，仅供参考`, 'ok')
-      }
-      if (errors.length) toast(errors[0], 'err')
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'AI 补全失败', 'err')
-    } finally {
-      setAiBusy(false)
-    }
   }
 
   const exportJson = () => {
@@ -300,7 +254,7 @@ export function BankDetailPage({
         </div>
         <div className="bank-stat card">
           <span className="bank-stat-num text-ai">{aiCount}</span>
-          <span className="muted small">AI 补全</span>
+          <span className="muted small">AI 整理</span>
         </div>
       </div>
 
@@ -364,14 +318,6 @@ export function BankDetailPage({
       <div className="section-title-row">
         <h2>题目管理</h2>
         <div className="head-actions">
-          {missing.length > 0 && (
-            <button className="btn btn-soft btn-sm" onClick={handleAIFill} disabled={aiBusy}>
-              <Sparkles size={15} />
-              {aiBusy
-                ? `AI 补全中 ${aiProgress.done}/${aiProgress.total}`
-                : `AI 补全缺答案（${missing.length}）`}
-            </button>
-          )}
           <button className="btn btn-ghost btn-sm" onClick={onImportAppend}>
             <ArrowDownToLine size={15} /> 追加导入
           </button>
@@ -452,7 +398,7 @@ export function BankDetailPage({
 
       {aiCount > 0 && (
         <p className="footnote">
-          <Sparkles size={13} /> 标注「AI 生成」的答案为模型补全结果，仅供参考，请以教材和老师讲解为准。
+          <Sparkles size={13} /> 标注「AI」的题目由 Agent 生成或校对，仅供参考，请以教材和老师讲解为准。
         </p>
       )}
 
@@ -605,7 +551,6 @@ export function BankDetailPage({
         <QuestionEditor
           title={editing.id === 'new' ? '添加题目' : '编辑题目'}
           initial={editing.draft}
-          settings={settings}
           onClose={() => setEditing(null)}
           onSave={saveQuestion}
         />

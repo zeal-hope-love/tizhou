@@ -1,6 +1,6 @@
 {
-  "version": "0.1.0",
-  "publishedAt": "2026-12-13",
-  "notes": "新增局域网直连同步：同一 Wi-Fi 下两台设备用连接码建立 WebRTC 点对点通道，自动双向合并，题库不经过服务器。三端同步发布：网页版、Windows 桌面版、HarmonyOS 版。",
+  "version": "1.0.0",
+  "publishedAt": "2026-12-15",
+  "notes": "1.0.0：新增 Agent 接口，可一键复制引导语交给自己的 AI 读写题库；局域网同步支持连接二维码、配对与传输进度提示，桌面与鸿蒙可互传题库；外观新增跟随系统；备份与 Agent 统一为 banks JSON 格式。",
   "downloadUrl": "https://github.com/zeal-hope-love/tizhou/releases/latest"
 }

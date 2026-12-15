@@ -2,6 +2,8 @@ export const APP_VERSION = __APP_VERSION__
 
 export const APP_SITE_URL = 'https://37p8rybltiub2vleof7.traesite.cn'
 
+export const PRIVACY_URL = 'https://37pfcv8y1ujb9loz0en.traesite.cn/privacy.html'
+
 // 新版发布时只需更新站点根目录的 version.json，客户端即可检测到
 export const UPDATE_MANIFEST_URL = `${APP_SITE_URL}/version.json`
 

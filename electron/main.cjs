@@ -1,8 +1,21 @@
 const { app, BrowserWindow, Menu, ipcMain, net, screen, shell } = require('electron')
 const path = require('node:path')
+const dgram = require('node:dgram')
+const os = require('node:os')
+const { createAgentServer } = require('./agentServer.cjs')
+const { version: APP_VERSION } = require('../package.json')
 
 const APP_NAME = '题舟'
 const isDev = !app.isPackaged
+
+const UDP_PORT = 47833
+const UDP_BROADCAST = '255.255.255.255'
+
+/** @type {import('node:dgram').Socket | null} */
+let udpSocket = null
+let udpReady = false
+/** @type {Array<[string, string]>} */
+let udpPending = []
 
 const TITLEBAR_HEIGHT = 38
 // 透明标题栏覆盖层，让窗口顶部与应用背景自然融合
@@ -25,6 +38,8 @@ if (!gotLock) {
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null
+/** @type {ReturnType<typeof createAgentServer> | null} */
+let agentServer = null
 
 function createWindow() {
   const iconPath = path.join(__dirname, '..', 'build', 'icon.png')
@@ -125,6 +140,84 @@ app.on('second-instance', () => {
   mainWindow.focus()
 })
 
+function broadcastTargets() {
+  const targets = new Set([UDP_BROADCAST])
+  const interfaces = os.networkInterfaces()
+  for (const list of Object.values(interfaces)) {
+    for (const item of list || []) {
+      if (item.family !== 'IPv4' || item.internal || !item.netmask) continue
+      const ip = item.address.split('.').map(Number)
+      const mask = item.netmask.split('.').map(Number)
+      if (ip.length !== 4 || mask.length !== 4) continue
+      const broadcast = ip.map((value, index) => (value & mask[index]) | (~mask[index] & 255))
+      targets.add(broadcast.join('.'))
+    }
+  }
+  return [...targets]
+}
+
+function startUdp() {
+  if (udpSocket) return
+  const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true })
+  udpSocket = socket
+  udpReady = false
+  udpPending = []
+
+  socket.on('error', (err) => {
+    console.error('[tizhou] udp error:', err.message)
+    try {
+      socket.close()
+    } catch {
+      // ignore
+    }
+    if (udpSocket === socket) udpSocket = null
+  })
+
+  socket.on('message', (msg, rinfo) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    mainWindow.webContents.send('tizhou:udp-message', {
+      data: msg.toString('utf8'),
+      address: rinfo.address,
+    })
+  })
+
+  socket.bind(UDP_PORT, () => {
+    try {
+      socket.setBroadcast(true)
+    } catch (err) {
+      console.error('[tizhou] setBroadcast failed:', err.message)
+    }
+    udpReady = true
+    const queued = udpPending
+    udpPending = []
+    for (const [payload, address] of queued) {
+      socket.send(payload, UDP_PORT, address, () => {})
+    }
+  })
+}
+
+function stopUdp() {
+  const socket = udpSocket
+  udpSocket = null
+  udpReady = false
+  udpPending = []
+  if (!socket) return
+  try {
+    socket.close()
+  } catch {
+    // 已关闭时忽略
+  }
+}
+
+function sendUdpPacket(payload, address) {
+  if (!udpSocket) return
+  if (!udpReady) {
+    udpPending.push([payload, address])
+    return
+  }
+  udpSocket.send(payload, UDP_PORT, address, () => {})
+}
+
 function registerIpc() {
   ipcMain.on('tizhou:titlebar-theme', (event, theme) => {
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -133,7 +226,55 @@ function registerIpc() {
     win.setTitleBarOverlay({ ...palette, height: TITLEBAR_HEIGHT })
   })
 
+  // 局域网配对：主进程持有 UDP socket，网页侧只负责协议编排
+  ipcMain.on('tizhou:udp-start', () => startUdp())
+  ipcMain.on('tizhou:udp-stop', () => stopUdp())
+  ipcMain.on('tizhou:udp-advertise', (_event, payloads) => {
+    if (!Array.isArray(payloads)) return
+    const targets = broadcastTargets()
+    for (const payload of payloads) {
+      if (typeof payload !== 'string' || !payload) continue
+      for (const target of targets) sendUdpPacket(payload, target)
+    }
+  })
+  ipcMain.on('tizhou:udp-send', (_event, address, payload) => {
+    if (typeof address !== 'string' || typeof payload !== 'string') return
+    if (!address || !payload) return
+    sendUdpPacket(payload, address)
+  })
+
   // 主进程请求版本清单，避免 file:// 页面直接 fetch 时的跨域限制
+  ipcMain.handle('tizhou:hostname', () => {
+    try {
+      return os.hostname()
+    } catch {
+      return ''
+    }
+  })
+
+  // 本地 Agent 接口：渲染进程决定启停，数据操作仍由页面执行
+  ipcMain.handle('tizhou:agent-configure', async (_event, options) => {
+    if (!agentServer) {
+      return { supported: false, enabled: false, error: '本地接口未初始化' }
+    }
+    if (options && options.enabled === false) {
+      agentServer.stop()
+      return agentServer.status()
+    }
+    return agentServer.start()
+  })
+  ipcMain.handle('tizhou:agent-status', () => {
+    if (!agentServer) return { supported: false, enabled: false }
+    return agentServer.status()
+  })
+  ipcMain.handle('tizhou:agent-regenerate-token', () => {
+    if (!agentServer) return { supported: false, enabled: false }
+    return agentServer.regenerateToken()
+  })
+  ipcMain.on('tizhou:agent-response', (_event, id, result) => {
+    if (agentServer) agentServer.resolveRequest(id, result)
+  })
+
   ipcMain.handle('tizhou:check-update', async () => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 8000)
@@ -170,6 +311,11 @@ function registerIpc() {
 
 app.whenReady().then(() => {
   app.setAppUserModelId('com.tizhou.app')
+  agentServer = createAgentServer({
+    userDataDir: app.getPath('userData'),
+    getWindow: () => mainWindow,
+    version: APP_VERSION,
+  })
   buildMenu()
   registerIpc()
   createWindow()
@@ -177,6 +323,10 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('before-quit', () => {
+  if (agentServer) agentServer.stop()
 })
 
 app.on('window-all-closed', () => {

@@ -1,4 +1,4 @@
-import type { AISettings, Bank, Folder, PracticeProgress, Question } from './types'
+import type { AppSettings, Bank, Folder, PracticeProgress, Question } from './types'
 import { createDemoBank } from './data/demo'
 
 const BANKS_KEY = 'tizhou.banks.v1'
@@ -6,11 +6,10 @@ const SETTINGS_KEY = 'tizhou.settings.v1'
 const PROGRESS_KEY = 'tizhou.progress.v1'
 const FOLDERS_KEY = 'tizhou.folders.v1'
 
-export const DEFAULT_SETTINGS: AISettings = {
-  baseUrl: 'https://api.deepseek.com/v1',
-  apiKey: '',
-  model: 'deepseek-chat',
-  batchSize: 8,
+export const DEFAULT_SETTINGS: AppSettings = {
+  agentEnabled: true,
+  instantJudge: true,
+  syncEnabled: false,
 }
 
 export function normalizeQuestion(raw: Partial<Question>): Question {
@@ -23,6 +22,7 @@ export function normalizeQuestion(raw: Partial<Question>): Question {
       : [],
     answer: raw.answer ?? '',
     explanation: raw.explanation ?? '',
+    tip: raw.tip ?? '',
     aiGenerated: Boolean(raw.aiGenerated),
     seenCount: raw.seenCount ?? 0,
     correctCount: raw.correctCount ?? 0,
@@ -67,18 +67,23 @@ export function saveBanks(banks: Bank[]): void {
   }
 }
 
-export function loadSettings(): AISettings {
+export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
     if (!raw) return { ...DEFAULT_SETTINGS }
-    const parsed = JSON.parse(raw) as Partial<AISettings>
-    return { ...DEFAULT_SETTINGS, ...parsed }
+    const parsed = JSON.parse(raw) as Partial<AppSettings>
+    // 旧版本留下的 AI 接口字段直接忽略，只读取当前有效设置
+    return {
+      agentEnabled: parsed.agentEnabled !== false,
+      instantJudge: parsed.instantJudge !== false,
+      syncEnabled: parsed.syncEnabled === true,
+    }
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
 }
 
-export function saveSettings(settings: AISettings): void {
+export function saveSettings(settings: AppSettings): void {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
   } catch {

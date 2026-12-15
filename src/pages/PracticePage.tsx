@@ -12,10 +12,13 @@ import {
 } from 'lucide-react'
 import type { Bank, PracticeConfig, QOption, Question } from '../types'
 import { answerDisplay, gradeAnswer, isObjective, shuffle } from '../lib/utils'
+import { tapFeedback } from '../lib/haptics'
 import { TypeBadge, AIBadge, Progress, EmptyState } from '../components/ui'
 
 interface Props {
   bank: Bank
+  /** 单选/判断题选中后是否立即判分 */
+  instantJudge: boolean
   config: PracticeConfig
   initial?: { queueIds: string[]; index: number }
   onExit: () => void
@@ -54,6 +57,7 @@ export function PracticePage(props: Props) {
 
 function PracticeSession({
   bank,
+  instantJudge,
   config,
   initial,
   onExit,
@@ -101,8 +105,18 @@ function PracticeSession({
   const [stats, setStats] = useState({ done: 0, correct: 0 })
   const [finished, setFinished] = useState(false)
   const [hideAnswer, setHideAnswer] = useState(false)
+  // 切题动画方向：留出时为 next/prev，新卡片入场同样按方向滑入
+  const [slideDir, setSlideDir] = useState<'next' | 'prev' | null>(null)
+  const [enterDir, setEnterDir] = useState<'next' | 'prev'>('next')
+  const slideTimer = useRef<number | null>(null)
 
   const current = queue[index]
+
+  useEffect(() => {
+    return () => {
+      if (slideTimer.current !== null) window.clearTimeout(slideTimer.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (!queue.length || finished) return
@@ -140,6 +154,9 @@ function PracticeSession({
   }
 
   const currentOptions = optionMap.get(current.id) ?? []
+  const cardSlideClass = slideDir
+    ? `q-slide-leave-${slideDir}`
+    : `q-slide-enter-${enterDir}`
   const isCorrectOption = (opt: DisplayOption) => current.answer.includes(opt.originalKey)
 
   const resetInteraction = () => {
@@ -161,14 +178,37 @@ function PracticeSession({
     }
   }
 
+  const slideOut = (dir: 'next' | 'prev', after: () => void) => {
+    tapFeedback()
+    setSlideDir(dir)
+    slideTimer.current = window.setTimeout(() => {
+      slideTimer.current = null
+      setSlideDir(null)
+      setEnterDir(dir)
+      after()
+    }, 150)
+  }
+
+  const switchQuestion = (dir: 'next' | 'prev') => {
+    if (slideDir || finished) return
+    if (dir === 'prev' && index === 0) return
+    if (dir === 'next' && index + 1 >= queue.length) return
+    slideOut(dir, () => {
+      setIndex(index + (dir === 'next' ? 1 : -1))
+      resetInteraction()
+    })
+  }
+
   const goNext = () => {
+    if (slideDir) return
     if (index + 1 >= queue.length) {
-      setFinished(true)
-      onFinish?.()
+      slideOut('next', () => {
+        setFinished(true)
+        onFinish?.()
+      })
       return
     }
-    setIndex(index + 1)
-    resetInteraction()
+    switchQuestion('next')
   }
 
   const touchStart = useRef<{ x: number; y: number } | null>(null)
@@ -191,15 +231,7 @@ function PracticeSession({
     const dx = t.clientX - start.x
     const dy = t.clientY - start.y
     if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.4) return
-    if (dx < 0) {
-      if (index + 1 < queue.length) {
-        setIndex(index + 1)
-        resetInteraction()
-      }
-    } else if (index > 0) {
-      setIndex(index - 1)
-      resetInteraction()
-    }
+    switchQuestion(dx < 0 ? 'next' : 'prev')
   }
 
   const handleTouchCancel = () => {
@@ -259,6 +291,7 @@ function PracticeSession({
 
   const handleSubmit = () => {
     if (!current || !canSubmit) return
+    tapFeedback()
     if (isObjective(current.type)) {
       record(gradeAnswer(current, toOriginalAnswer(userAnswer)))
     } else {
@@ -267,8 +300,24 @@ function PracticeSession({
     }
   }
 
+  // 单选题、判断题：开启「选中即判分」时直接出答案，否则只记录选择
+  const chooseSingle = (key: string) => {
+    if (!current || phase !== 'answering' || answered) return
+    tapFeedback()
+    setSelected(key)
+    if (instantJudge) record(gradeAnswer(current, toOriginalAnswer(key)))
+  }
+
+  const chooseJudge = (value: string) => {
+    if (!current || phase !== 'answering' || answered) return
+    tapFeedback()
+    setSelected(value)
+    if (instantJudge) record(gradeAnswer(current, value))
+  }
+
   const toggleMulti = (key: string) => {
     if (phase !== 'answering') return
+    tapFeedback()
     setMultiSel((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
     )
@@ -327,7 +376,7 @@ function PracticeSession({
   if (recite) {
     const answerShown = !hideAnswer
     return (
-      <div className="page">
+      <div className="page practice-page">
         <div className="page-head practice-head">
           <button className="btn btn-ghost" onClick={onExit}>
             <ArrowLeft size={16} /> 退出
@@ -349,7 +398,7 @@ function PracticeSession({
         </div>
         <Progress value={((index + 1) / queue.length) * 100} />
         <div
-          className="card question-card"
+          className={`card question-card ${cardSlideClass}`}
           key={current.id}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
@@ -397,8 +446,14 @@ function PracticeSession({
                   <p>{current.explanation}</p>
                 </div>
               )}
+              {current.tip && (
+                <div className="explanation">
+                  <span className="label">记忆技巧</span>
+                  <p>{current.tip}</p>
+                </div>
+              )}
               {current.aiGenerated && (
-                <p className="ai-hint">本题答案由 AI 生成，仅供参考，请自行核对。</p>
+                <p className="ai-hint">本题由 AI 整理，仅供参考，请自行核对。</p>
               )}
             </div>
           ) : (
@@ -409,7 +464,7 @@ function PracticeSession({
           <button
             className="btn btn-ghost"
             disabled={index === 0}
-            onClick={() => setIndex(index - 1)}
+            onClick={() => switchQuestion('prev')}
           >
             <ChevronLeft size={16} /> 上一题
           </button>
@@ -424,7 +479,7 @@ function PracticeSession({
 
   // ---------- 答题模式 ----------
   return (
-    <div className="page">
+    <div className="page practice-page">
       <div className="page-head practice-head">
         <button className="btn btn-ghost" onClick={onExit}>
           <ArrowLeft size={16} /> 退出
@@ -439,15 +494,33 @@ function PracticeSession({
               <BookOpen size={14} /> 背题
             </button>
           </div>
-          <span className="counter">
-            {index + 1} / {queue.length} · 正确 {stats.correct}
-          </span>
+          <div className="practice-meta">
+            <span className="counter">
+              {index + 1} / {queue.length} · 正确 {stats.correct}
+            </span>
+            <div className="question-nav">
+              <button
+                disabled={index === 0}
+                onClick={() => switchQuestion('prev')}
+                aria-label="上一题"
+              >
+                <ChevronLeft size={17} />
+              </button>
+              <button
+                disabled={index + 1 >= queue.length}
+                onClick={() => switchQuestion('next')}
+                aria-label="下一题"
+              >
+                <ChevronRight size={17} />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
       <Progress value={((index + 1) / queue.length) * 100} />
 
       <div
-        className="card question-card"
+        className={`card question-card ${cardSlideClass}`}
         key={current.id}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
@@ -469,7 +542,7 @@ function PracticeSession({
                   className={optionClass(o)}
                   disabled={phase !== 'answering'}
                   onClick={() => {
-                    if (current.type === 'single') setSelected(o.key)
+                    if (current.type === 'single') chooseSingle(o.key)
                     else toggleMulti(o.key)
                   }}
                 >
@@ -492,28 +565,36 @@ function PracticeSession({
             {current.type === 'multiple' && phase === 'answering' && (
               <p className="muted small">多选题，选择全部正确选项后提交</p>
             )}
+            {current.type === 'single' && phase === 'answering' && instantJudge && (
+              <p className="muted small">选择后立即显示答案</p>
+            )}
           </>
         ) : current.type === 'judge' ? (
-          <div className="judge-row">
-            {['对', '错'].map((v) => {
-              const chosen = selected === v
-              const isRight = current.answer === v
-              const classes = ['judge-btn']
-              if (chosen) classes.push('option-chosen')
-              if (phase === 'revealed' && answered && isRight) classes.push('option-right')
-              if (phase === 'revealed' && answered && chosen && !isRight) classes.push('option-wrong')
-              return (
-                <button
-                  key={v}
-                  className={classes.join(' ')}
-                  disabled={phase !== 'answering'}
-                  onClick={() => setSelected(v)}
-                >
-                  {v}
-                </button>
-              )
-            })}
-          </div>
+          <>
+            <div className="judge-row">
+              {['对', '错'].map((v) => {
+                const chosen = selected === v
+                const isRight = current.answer === v
+                const classes = ['judge-btn']
+                if (chosen) classes.push('option-chosen')
+                if (phase === 'revealed' && answered && isRight) classes.push('option-right')
+                if (phase === 'revealed' && answered && chosen && !isRight) classes.push('option-wrong')
+                return (
+                  <button
+                    key={v}
+                    className={classes.join(' ')}
+                    disabled={phase !== 'answering'}
+                    onClick={() => chooseJudge(v)}
+                  >
+                    {v}
+                  </button>
+                )
+              })}
+            </div>
+            {phase === 'answering' && instantJudge && (
+              <p className="muted small">选择后立即显示答案</p>
+            )}
+          </>
         ) : current.type === 'fill' ? (
           <input
             className="answer-input"
@@ -545,9 +626,11 @@ function PracticeSession({
             >
               不会，看答案
             </button>
-            <button className="btn btn-primary" onClick={handleSubmit} disabled={!canSubmit}>
-              提交答案
-            </button>
+            {(!instantJudge || (current.type !== 'single' && current.type !== 'judge')) && (
+              <button className="btn btn-primary" onClick={handleSubmit} disabled={!canSubmit}>
+                提交答案
+              </button>
+            )}
           </div>
         )}
 
@@ -594,18 +677,31 @@ function PracticeSession({
                   <p>{current.explanation}</p>
                 </div>
               )}
-              {current.aiGenerated && (
-                <p className="ai-hint">本题答案由 AI 生成，仅供参考，请自行核对。</p>
+              {current.tip && (
+                <div className="explanation">
+                  <span className="label">记忆技巧</span>
+                  <p>{current.tip}</p>
+                </div>
               )}
-            </div>
-            <div className="practice-actions">
-              <button className="btn btn-primary" onClick={goNext}>
-                {index + 1 >= queue.length ? '查看结果' : '下一题'}
-                <ChevronRight size={16} />
-              </button>
+              {current.aiGenerated && (
+                <p className="ai-hint">本题由 AI 整理，仅供参考，请自行核对。</p>
+              )}
             </div>
           </div>
         )}
+      </div>
+      <div className="practice-nav">
+        <button
+          className="btn btn-ghost"
+          disabled={index === 0}
+          onClick={() => switchQuestion('prev')}
+        >
+          <ChevronLeft size={16} /> 上一题
+        </button>
+        <button className="btn btn-primary" onClick={goNext}>
+          {index + 1 >= queue.length ? '查看结果' : '下一题'}
+          <ChevronRight size={16} />
+        </button>
       </div>
     </div>
   )

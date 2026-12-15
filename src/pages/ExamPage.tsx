@@ -301,6 +301,12 @@ function ExamSession({
                   {item.q.explanation}
                 </p>
               )}
+              {item.q.tip && (
+                <p className="result-explanation">
+                  <span className="label">记忆技巧</span>
+                  {item.q.tip}
+                </p>
+              )}
             </div>
           ))}
         </div>

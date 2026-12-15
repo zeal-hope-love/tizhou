@@ -6,6 +6,7 @@ import {
   type MergeResult,
 } from './backup'
 import { normalizeBank } from '../storage'
+import { detectPlatform } from './update'
 
 export interface LocalSnapshot {
   deviceName: string
@@ -16,19 +17,36 @@ export interface LocalSnapshot {
 
 export type LinkState = 'connecting' | 'connected' | 'failed' | 'closed'
 
+export interface PeerBankInfo {
+  id: string
+  name: string
+  questionCount: number
+  updatedAt: number
+  folderName?: string
+}
+
 export interface SyncCallbacks {
   onLinkState: (state: LinkState, detail?: string) => void
-  onPeer: (info: { name: string; banks: number; questions: number }) => void
+  onPeer: (info: { name: string; platform?: string }) => void
+  onManifest: (banks: PeerBankInfo[]) => void
   onTransfer: (done: number, total: number) => void
-  onMerged: (result: MergeResult) => void
+  /** 开始传输：send 表示本机在发送，recv 表示本机在接收 */
+  onTransferStart: (dir: 'send' | 'recv') => void
+  onTransferEnd: (dir: 'send' | 'recv') => void
+  onMerged: (result: MergeResult, importedBanks: number, importedQuestions: number) => void
   onError: (message: string) => void
+  /** 对端主动断开配对 */
+  onBye: () => void
 }
 
 type WireMessage =
-  | { t: 'hello'; device: string; app: string; version: string; at: number }
+  | { t: 'hello'; device: string; platform?: string; app: string; version: string; at: number }
+  | { t: 'manifest'; banks: PeerBankInfo[]; at: number }
+  | { t: 'want'; bankIds: string[] }
   | { t: 'snap-begin'; id: string; bytes: number; chunks: number }
   | { t: 'snap-chunk'; id: string; i: number; data: string }
   | { t: 'snap-done'; id: string }
+  | { t: 'bye' }
 
 interface SignalPayload {
   v: 1
@@ -38,7 +56,6 @@ interface SignalPayload {
 
 const CODE_PREFIX = 'TZ1'
 const CHUNK_SIZE = 12000
-const EXCHANGE_TIMEOUT = 30_000
 
 // 仅用于辅助穿透；同一局域网下会优先使用主机候选地址
 const ICE_SERVERS: RTCIceServer[] = [
@@ -148,15 +165,20 @@ export function isWebRTCSupported(): boolean {
   return typeof window.RTCPeerConnection === 'function'
 }
 
+// 只解析连接码类型，不建立连接：便于用一个输入框同时接收创建码与应答码
+export async function peekSignalType(code: string): Promise<'offer' | 'answer'> {
+  const payload = await decodeCode(code)
+  return payload.t
+}
+
 export class SyncPeer {
   private pc: RTCPeerConnection | null = null
   private channel: RTCDataChannel | null = null
   private callbacks: SyncCallbacks
   private getLocal: () => LocalSnapshot
-  private incoming = new Map<string, string[]>()
-  private exchangeTimer: number | null = null
-  private received: string | null = null
+  private incoming = new Map<string, { total: number; parts: string[] }>()
   private closed = false
+  private closing = false
 
   constructor(getLocal: () => LocalSnapshot, callbacks: SyncCallbacks) {
     this.getLocal = getLocal
@@ -202,6 +224,8 @@ export class SyncPeer {
       this.handleMessage(String(event.data))
     }
     channel.onerror = () => {
+      // 主动断开时关闭通道也会触发 error，不再提示失败
+      if (this.closed || this.closing) return
       this.callbacks.onError('数据传输失败，请重试')
     }
   }
@@ -239,44 +263,77 @@ export class SyncPeer {
     this.send({
       t: 'hello',
       device: snapshot.deviceName,
+      platform: detectPlatform(),
       app: 'tizhou',
       version: '1',
       at: Date.now(),
     })
-    void this.sendSnapshot()
-    this.exchangeTimer = window.setTimeout(() => {
-      if (!this.received && !this.closed) {
-        this.callbacks.onError('等待对方数据超时，请重新连接')
-      }
-    }, EXCHANGE_TIMEOUT)
+    this.sendManifest()
   }
 
-  private async sendSnapshot(): Promise<void> {
+  // 只发题库清单，等对方勾选后再传具体内容
+  private sendManifest(): void {
     const snapshot = this.getLocal()
+    const folderMap = new Map(snapshot.folders.map((f) => [f.id, f.name]))
+    const banks: PeerBankInfo[] = snapshot.banks.map((bank) => ({
+      id: bank.id,
+      name: bank.name,
+      questionCount: bank.questions.length,
+      updatedAt: bank.updatedAt,
+      folderName: bank.folderId ? folderMap.get(bank.folderId) : undefined,
+    }))
+    this.send({ t: 'manifest', banks, at: Date.now() })
+  }
+
+  // 请求对方的指定题库，空数组表示全部
+  requestBanks(bankIds: string[]): void {
+    this.send({ t: 'want', bankIds })
+  }
+
+  private async sendSnapshot(bankIds: string[]): Promise<void> {
+    const snapshot = this.getLocal()
+    const wanted =
+      bankIds.length > 0
+        ? snapshot.banks.filter((bank) => bankIds.includes(bank.id))
+        : snapshot.banks
+    if (!wanted.length) {
+      this.callbacks.onError('没有可发送的题库')
+      return
+    }
+    const folderIds = new Set(
+      wanted.map((bank) => bank.folderId).filter((id): id is string => Boolean(id)),
+    )
     const payload: BackupFile = {
       app: 'tizhou',
       version: 1,
       exportedAt: Date.now(),
-      banks: snapshot.banks,
-      folders: snapshot.folders,
-      progress: Object.values(snapshot.progress),
+      banks: wanted,
+      folders: snapshot.folders.filter((folder) => folderIds.has(folder.id)),
+      progress: Object.values(snapshot.progress).filter((p) =>
+        wanted.some((bank) => bank.id === p.bankId),
+      ),
     }
     const json = JSON.stringify(payload)
     const data = toBase64Url(new TextEncoder().encode(json))
     const chunks = Math.max(1, Math.ceil(data.length / CHUNK_SIZE))
     const id = `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-    this.send({ t: 'snap-begin', id, bytes: data.length, chunks })
-    for (let i = 0; i < chunks; i += 1) {
-      await this.waitForBuffer()
-      this.send({
-        t: 'snap-chunk',
-        id,
-        i,
-        data: data.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
-      })
-      this.callbacks.onTransfer(Math.round(((i + 1) / chunks) * 100), 100)
+    this.callbacks.onTransferStart('send')
+    try {
+      this.send({ t: 'snap-begin', id, bytes: data.length, chunks })
+      for (let i = 0; i < chunks; i += 1) {
+        await this.waitForBuffer()
+        this.send({
+          t: 'snap-chunk',
+          id,
+          i,
+          data: data.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+        })
+        this.callbacks.onTransfer(Math.round(((i + 1) / chunks) * 100), 100)
+      }
+      this.send({ t: 'snap-done', id })
+    } finally {
+      this.callbacks.onTransferEnd('send')
     }
-    this.send({ t: 'snap-done', id })
   }
 
   private async waitForBuffer(): Promise<void> {
@@ -313,28 +370,54 @@ export class SyncPeer {
     if (message.t === 'hello') {
       this.callbacks.onPeer({
         name: message.device || '另一台设备',
-        banks: 0,
-        questions: 0,
+        platform: typeof message.platform === 'string' ? message.platform : undefined,
       })
       return
     }
 
+    if (message.t === 'bye') {
+      this.callbacks.onBye()
+      return
+    }
+
+    if (message.t === 'manifest') {
+      this.callbacks.onManifest(Array.isArray(message.banks) ? message.banks : [])
+      return
+    }
+
+    if (message.t === 'want') {
+      void this.sendSnapshot(Array.isArray(message.bankIds) ? message.bankIds : [])
+      return
+    }
+
     if (message.t === 'snap-begin') {
-      this.incoming.set(message.id, [])
+      this.callbacks.onTransferStart('recv')
+      this.incoming.set(message.id, {
+        total: Math.max(1, Number(message.chunks) || 1),
+        parts: [],
+      })
       return
     }
 
     if (message.t === 'snap-chunk') {
-      const list = this.incoming.get(message.id)
-      if (list) list[message.i] = message.data
+      const entry = this.incoming.get(message.id)
+      if (!entry) return
+      entry.parts[message.i] = message.data
+      const received = entry.parts.filter((part) => typeof part === 'string').length
+      this.callbacks.onTransfer(
+        Math.min(99, Math.round((received / entry.total) * 100)),
+        100,
+      )
       return
     }
 
     if (message.t === 'snap-done') {
-      const list = this.incoming.get(message.id)
+      const entry = this.incoming.get(message.id)
       this.incoming.delete(message.id)
-      if (!list) return
-      void this.applySnapshot(list.join(''))
+      if (!entry) return
+      void this.applySnapshot(entry.parts.join('')).finally(() => {
+        this.callbacks.onTransferEnd('recv')
+      })
     }
   }
 
@@ -352,17 +435,11 @@ export class SyncPeer {
       backup.banks = backup.banks.map((bank) => normalizeBank(bank))
       const local = this.getLocal()
       const result = mergeBackup(local.banks, local.folders, local.progress, backup)
-      this.received = base64
-      if (this.exchangeTimer) {
-        window.clearTimeout(this.exchangeTimer)
-        this.exchangeTimer = null
-      }
-      this.callbacks.onPeer({
-        name: '',
-        banks: backup.banks.length,
-        questions: backup.banks.reduce((sum, b) => sum + b.questions.length, 0),
-      })
-      this.callbacks.onMerged(result)
+      const importedQuestions = backup.banks.reduce(
+        (sum, bank) => sum + bank.questions.length,
+        0,
+      )
+      this.callbacks.onMerged(result, backup.banks.length, importedQuestions)
       this.callbacks.onTransfer(100, 100)
     } catch (err) {
       this.callbacks.onError(
@@ -371,12 +448,21 @@ export class SyncPeer {
     }
   }
 
+  // 只发送断开通知，不关闭连接；用于关掉同步开关等需要立刻通知对端的场景
+  sendBye(): void {
+    this.send({ t: 'bye' })
+  }
+
+  // 主动断开：先告诉对端，对端可以立即回到搜索状态
+  disconnect(): void {
+    this.sendBye()
+    this.closing = true
+    // 留一点时间把 bye 发出去，再关闭通道
+    window.setTimeout(() => this.close(), 300)
+  }
+
   close(): void {
     this.closed = true
-    if (this.exchangeTimer) {
-      window.clearTimeout(this.exchangeTimer)
-      this.exchangeTimer = null
-    }
     try {
       this.channel?.close()
     } catch {
