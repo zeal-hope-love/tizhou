@@ -31,7 +31,7 @@ const LEADS: Record<Platform, string> = {
 }
 
 const FOOTNOTES: Record<Platform, string> = {
-  harmony: '题库与练习进度仅保存在本机，可在设置中导出或删除。',
+  harmony: '题库与答题记录仅保存在本机，可在设置中导出或删除。',
   desktop: '按 Esc 可关闭介绍；之后可在「设置 → 关于 → 查看功能介绍」重新打开。',
   web: '数据保存在当前浏览器，清理浏览器数据会一并删除题库。',
 }
@@ -93,6 +93,7 @@ export function WelcomeIntro({ open, onClose }: Props) {
         <div className="intro-brand">
           <img className="intro-brand-img" src={appIcon} alt="" draggable={false} />
           <span>题舟</span>
+          <span className="intro-badge">{PLATFORM_LABEL[platform]}</span>
         </div>
         <button className="intro-skip" onClick={onClose} aria-label="跳过介绍">
           跳过
@@ -102,7 +103,6 @@ export function WelcomeIntro({ open, onClose }: Props) {
 
       <main className="intro-body">
         <section className="intro-hero">
-          <span className="intro-badge">{PLATFORM_LABEL[platform]}</span>
           <h1>
             {title.line1}
             <br />

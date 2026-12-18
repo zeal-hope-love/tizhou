@@ -1,10 +1,11 @@
 # 题舟题库整理 Skill
 
-这个 Skill 让任意具备「读文件 / 看图 / 发 HTTP 请求」能力的 AI Agent 帮你完成三件事：
+这个 Skill（也可以通过 `GET /help` 随时从题舟获取）让任意具备「读文件 / 看图 / 发 HTTP 请求」能力的 AI Agent 帮你完成四件事：
 
 1. 把图片、扫描 PDF、Word、Excel 里的题目整理成题舟 JSON；
 2. 检查已有题库的答案，补解析、补记忆技巧；
-3. 把整理结果直接写入本机的题舟应用（桌面版），或导出 JSON 交给用户拖入导入页。
+3. 把整理结果直接写入本机的题舟应用（桌面版），或导出 JSON 交给用户拖入导入页；
+4. 读取用户当前正在做的题、答题记录和答题统计。
 
 数据始终在本机：题舟不提供云端服务，Agent 只通过 `127.0.0.1` 访问用户自己的应用。
 
@@ -42,12 +43,36 @@ Content-Type: application/json
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/ping` | 确认应用在线 |
-| GET | `/banks` | 题库列表：id、名称、题量 |
-| GET | `/banks/:id/questions?limit=500&offset=0` | 读取题目（含 id、指纹、答案、解析、记忆技巧） |
+| GET | `/help` | 获取本说明（Markdown，列出全部接口和用法） |
+| GET | `/banks` | 题库列表：id、名称、题量、学习概况 |
+| GET | `/banks/:id/questions?limit=500&offset=0` | 读取题目（含 id、指纹、答案、解析、记忆技巧、答题统计） |
+| GET | `/folders` | 文件夹（分类）列表：id、名称、题库数 |
+| POST | `/folders` | 新建文件夹：`{ "name": "分类名" }` |
+| PATCH | `/folders/:id` | 重命名文件夹：`{ "name": "新名字" }` |
+| DELETE | `/folders/:id` | 删除文件夹（里面的题库回到未分类） |
+| POST | `/banks/:id/folder` | 把题库放进文件夹：`{ "folderId": "文件夹 id" }`，传 `null` 移出 |
+| GET | `/current` | 用户此刻正在做的题：当前题目、模式、进度位置与本次队列 |
+| GET | `/records?limit=200&offset=0&bankId=&questionId=&wrong=1` | 答题记录：各题库当前进度 + 逐次作答（最新在前） |
+| DELETE | `/banks/:id` | 删除题库（清理测试数据时使用，不可恢复） |
 | POST | `/import` | 写入题库，支持 append / replace / update |
 
 所有响应均为 `{ "ok": true, ... }`；失败为 `{ "ok": false, "error": "..." }`，并按原因返回 400 / 401 / 404 / 405。
 
+分类（文件夹）：`GET /folders` 列出全部文件夹；`POST /folders` 用 `{ "name": "..." }` 新建，返回的 `folder.id` 就是 `folderId`；再 `POST /banks/:id/folder` 把题库放进去（`GET /banks` 的每个题库已带 `folderId`）。
+
+连上后不知道有什么功能、某个接口怎么用时，直接 `GET /help`，它会返回这份说明。
+
+### 答题记录（只读）
+
+- 每道题的学习状态：`seenCount`（累计作答次数）、`correctCount`（累计答对次数）、`wrong`（最近一次是否答错）。
+- `GET /banks` 的每个题库还有：`studiedCount`（做过的题数）、`wrongCount`（错题数）、`seenTotal`、`correctTotal`、`accuracy`（0–100）。
+- `GET /current` 在用户正停在答题 / 背题 / 模拟考试页时返回 `active: true`，字段有 `bankId`、`bankName`、`mode`、`config`、`index`（从 0 开始）、`total`、`question`（当前题目的完整对象）、`queueIds`、`answers`、`answeredCount`、`remainingSeconds`、`updatedAt`。不在刷题页时返回 `active: false`、`view`，可能带 `bankId` / `bankName`。
+- `GET /records` 返回 `{ "ok": true, "total": N, "offset": 0, "limit": 200, "records": [...], "progress": [...], "studySeconds": N }`：
+  - `records` 是逐次作答（最新在前）：每条有 `id`、`bankId`、`bankName`、`questionId`、`questionStem`、`question`（当前题目对象，题目已删除则为 null）、`mode`、`correct`、`userAnswer`、`createdAt`（毫秒时间戳）；`total` 是筛选后的条数。`limit` 默认 200、最大 2000；`bankId`、`questionId` 可筛选；`wrong=1` 只看答错的。
+  - `progress` 是各题库的当前答题记录：每项有 `bankId`、`bankName`、`mode`、`config`、`index`、`total`、`queueIds`、`questionId`、`question`、`answers`、`answeredCount`、`remainingSeconds`、`updatedAt`。
+  - `studySeconds` 是累计刷题时长（秒）。
+- 答题记录从本版本开始在本地记录，每次提交答案存一条（模拟考试交卷时每个题各一条）。旧的 `GET /progress`、`GET /history` 仍兼容，新接入统一用 `GET /records`。
+- 这些都是只读数据：不要尝试写回答题记录或答题统计。
 ---
 
 ## 二、JSON 格式（唯一契约）
@@ -112,7 +137,7 @@ Content-Type: application/json
 
 ---
 
-## 三、两个标准工作流
+## 三、三个标准工作流
 
 ### A. 从图片 / PDF / Word 整理新题库
 
@@ -134,6 +159,18 @@ Content-Type: application/json
 - 发现题型与选项不匹配时，在汇报里说明，不要擅自 `replace`；
 - 不要编造题目、选项或答案来源。
 
+### C. 看用户当前在刷的题
+
+1. `GET /current` 看用户此刻在做的题；`active: true` 时直接读 `question` 的 `stem`、`options`、`answer`、`explanation`、`tip` 讲解，不用让用户再贴一遍题干；
+2. 用户问“这道题为什么选 C”一类的问题，用 `question.answer` / `question.explanation` 回答；没有解析时可以帮忙补，再按 `update` 回写；
+3. 想看错题或学习情况：`GET /banks/:id/questions` 看每题的 `seenCount` / `correctCount` / `wrong`，`GET /records` 的 `progress` 看上次停在哪个题库、第几题。
+
+### D. 做错题分析和复习建议
+
+1. `GET /banks` 看哪些题库有 `wrongCount`，再 `GET /banks/:id/questions` 找 `wrong: true` 的题；
+2. `GET /records?wrong=1&limit=500` 看错题的作答时间、次数与当时写的 `userAnswer`，结合 `seenCount` / `correctCount` 找出反复错的题；
+3. 给出错因、易错点和记忆技巧；需要时用 `update` 把新的 `explanation` / `tip` 回写。
+
 ---
 
 ## 四、接口不可用时的兜底
@@ -150,5 +187,5 @@ Content-Type: application/json
 
 - Token 等同于题库写权限：不要写入日志、不要提交到仓库、不要展示在公开对话里；
 - 不要访问用户提供的地址之外的题舟地址；
-- 不要尝试读取应用的其他数据（练习记录、设置等），接口只暴露题库内容；
+- 接口只暴露题库内容与答题记录（当前题、进度、逐次作答、答题统计），设置等其他数据仍不可读取；
 - 用户没有明确要求时，不要用 `replace`，也不要删除题目。

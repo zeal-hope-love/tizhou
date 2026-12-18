@@ -12,7 +12,7 @@ const AGENT_PROTOCOL = 1
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'authorization, content-type, x-tizhou-token',
-  'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
   'access-control-max-age': '86400',
 }
 
@@ -276,8 +276,60 @@ function createAgentServer({ userDataDir, getWindow, version }) {
         return
       }
 
+      if (req.method === 'GET' && pathname === '/api/agent/help') {
+        const data = await requestRenderer('help.get')
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
       if (req.method === 'GET' && pathname === '/api/agent/banks') {
         const data = await requestRenderer('banks.list')
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/agent/current') {
+        const data = await requestRenderer('practice.current')
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/agent/progress') {
+        const data = await requestRenderer('progress.list')
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/agent/records') {
+        const limitRaw = Number(url.searchParams.get('limit') || 200)
+        const offsetRaw = Number(url.searchParams.get('offset') || 0)
+        const limit = Math.max(1, Math.min(2000, Number.isFinite(limitRaw) ? limitRaw : 200))
+        const offset = Math.max(0, Number.isFinite(offsetRaw) ? offsetRaw : 0)
+        const wrongRaw = url.searchParams.get('wrong') ?? url.searchParams.get('wrongOnly')
+        const data = await requestRenderer('records.list', {
+          limit,
+          offset,
+          bankId: url.searchParams.get('bankId') || '',
+          questionId: url.searchParams.get('questionId') || '',
+          wrongOnly: wrongRaw === '1' || wrongRaw === 'true',
+        })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/agent/history') {
+        const limitRaw = Number(url.searchParams.get('limit') || 200)
+        const offsetRaw = Number(url.searchParams.get('offset') || 0)
+        const limit = Math.max(1, Math.min(2000, Number.isFinite(limitRaw) ? limitRaw : 200))
+        const offset = Math.max(0, Number.isFinite(offsetRaw) ? offsetRaw : 0)
+        const wrongRaw = url.searchParams.get('wrong') ?? url.searchParams.get('wrongOnly')
+        const data = await requestRenderer('history.list', {
+          limit,
+          offset,
+          bankId: url.searchParams.get('bankId') || '',
+          questionId: url.searchParams.get('questionId') || '',
+          wrongOnly: wrongRaw === '1' || wrongRaw === 'true',
+        })
         sendJson(res, 200, { ok: true, ...(data || {}) })
         return
       }
@@ -290,6 +342,62 @@ function createAgentServer({ userDataDir, getWindow, version }) {
         const limit = Math.max(1, Math.min(2000, Number.isFinite(limitRaw) ? limitRaw : 500))
         const offset = Math.max(0, Number.isFinite(offsetRaw) ? offsetRaw : 0)
         const data = await requestRenderer('questions.list', { bankId, limit, offset })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      const bankMatch = pathname.match(/^\/api\/agent\/banks\/([^/]+)$/)
+      if (req.method === 'DELETE' && bankMatch) {
+        const bankId = decodeURIComponent(bankMatch[1])
+        const data = await requestRenderer('bank.delete', { bankId })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/agent/folders') {
+        const data = await requestRenderer('folders.list')
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/agent/folders') {
+        const text = await readBody(req)
+        let payload = {}
+        try { payload = text.trim() ? JSON.parse(text) : {} } catch {}
+        const name = payload && typeof payload === 'object' && typeof payload.name === 'string' ? payload.name : ''
+        const data = await requestRenderer('folder.create', { name })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      const folderMatch = pathname.match(/^\/api\/agent\/folders\/([^/]+)$/)
+      if (folderMatch && req.method === 'PATCH') {
+        const text = await readBody(req)
+        let payload = {}
+        try { payload = text.trim() ? JSON.parse(text) : {} } catch {}
+        const data = await requestRenderer('folder.rename', {
+          id: decodeURIComponent(folderMatch[1]),
+          name: payload && typeof payload === 'object' && typeof payload.name === 'string' ? payload.name : '',
+        })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+      if (folderMatch && req.method === 'DELETE') {
+        const data = await requestRenderer('folder.delete', { id: decodeURIComponent(folderMatch[1]) })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      const bankFolderMatch = pathname.match(/^\/api\/agent\/banks\/([^/]+)\/folder$/)
+      if (bankFolderMatch && req.method === 'POST') {
+        const text = await readBody(req)
+        let payload = {}
+        try { payload = text.trim() ? JSON.parse(text) : {} } catch {}
+        const raw = payload && typeof payload === 'object' ? payload.folderId : null
+        const data = await requestRenderer('bank.moveFolder', {
+          bankId: decodeURIComponent(bankFolderMatch[1]),
+          folderId: typeof raw === 'string' && raw ? raw : null,
+        })
         sendJson(res, 200, { ok: true, ...(data || {}) })
         return
       }
@@ -321,8 +429,19 @@ function createAgentServer({ userDataDir, getWindow, version }) {
         error: '接口不存在',
         endpoints: [
           'GET /api/agent/ping',
+          'GET /api/agent/help',
           'GET /api/agent/banks',
+          'GET /api/agent/current',
+          'GET /api/agent/progress',
+          'GET /api/agent/records',
+          'GET /api/agent/history',
           'GET /api/agent/banks/:id/questions',
+          'DELETE /api/agent/banks/:id',
+          'GET /api/agent/folders',
+          'POST /api/agent/folders',
+          'PATCH /api/agent/folders/:id',
+          'DELETE /api/agent/folders/:id',
+          'POST /api/agent/banks/:id/folder',
           'POST /api/agent/import',
         ],
       })

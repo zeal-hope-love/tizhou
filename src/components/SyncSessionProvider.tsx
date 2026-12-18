@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { Bank, Folder, PracticeProgress } from '../types'
+import type { AnswerRecord, Bank, Folder, PracticeProgress } from '../types'
 import { lanSupported, type LanDevice } from '../lib/lan'
 import { SyncSession, type SyncApplyResult, type SyncSessionState } from '../lib/syncLan'
 import { Modal } from './Modal'
@@ -18,6 +18,7 @@ interface ProviderProps {
   banks: Bank[]
   folders: Folder[]
   progress: Record<string, PracticeProgress>
+  history: AnswerRecord[]
   onApply: (result: SyncApplyResult) => void
   children: ReactNode
 }
@@ -30,9 +31,12 @@ export interface SyncSessionValue extends SyncSessionState {
   cancelRequest: () => void
   approveIncoming: () => void
   rejectIncoming: () => void
-  importBanks: (bankIds: string[]) => void
+  importBanks: (bankIds: string[], includeHistory?: boolean, folderId?: string | null) => void
   disconnect: () => void
-  submitCode: (text: string) => Promise<void>
+  scanPair: (text: string) => Promise<void>
+  connectByIp: (text: string) => Promise<void>
+  approveWebRequest: () => void
+  rejectWebRequest: () => void
   restart: () => void
   clearError: () => void
 }
@@ -51,6 +55,7 @@ export function SyncSessionProvider({
   banks,
   folders,
   progress,
+  history,
   onApply,
   children,
 }: ProviderProps) {
@@ -61,12 +66,35 @@ export function SyncSessionProvider({
   const [state, setState] = useState<SyncSessionState>(() => engine.getState())
 
   useEffect(() => engine.subscribe(setState), [engine])
-  useEffect(() => engine.setHandlers({ onApply, toast }), [engine, onApply, toast])
+  useEffect(
+    () =>
+      engine.setHandlers({
+        onApply,
+        toast,
+        onAutoDisabled: () => onEnabledChange(false),
+      }),
+    [engine, onApply, toast, onEnabledChange],
+  )
   useEffect(() => {
-    engine.setData({ banks, folders, progress })
-  }, [engine, banks, folders, progress])
+    engine.setData({ banks, folders, progress, history })
+  }, [engine, banks, folders, progress, history])
   useEffect(() => engine.setEnabled(enabled), [engine, enabled])
   useEffect(() => () => engine.dispose(), [engine])
+
+  // 原生壳（桌面主进程 / 鸿蒙 AgentServer）把网页端发来的 /api/sync/* 请求转到这里
+  useEffect(() => {
+    const handler = (raw: string) => {
+      try {
+        return engine.handleHttpRequest(raw)
+      } catch {
+        return JSON.stringify({ ok: false, error: '处理失败' })
+      }
+    }
+    window.__tizhouSyncHttp = handler
+    return () => {
+      if (window.__tizhouSyncHttp === handler) window.__tizhouSyncHttp = undefined
+    }
+  }, [engine])
 
   // 桌面端用计算机名做设备名，方便在附近设备列表里区分两台电脑
   useEffect(() => {
@@ -93,9 +121,12 @@ export function SyncSessionProvider({
     cancelRequest: () => engine.cancelRequest(true),
     approveIncoming: () => engine.approveIncoming(),
     rejectIncoming: () => engine.rejectIncoming(),
-    importBanks: (ids) => engine.importBanks(ids),
+    importBanks: (ids, includeHistory, folderId) => engine.importBanks(ids, includeHistory, folderId),
     disconnect: () => engine.disconnect(),
-    submitCode: (text) => engine.submitCode(text),
+    scanPair: (text) => engine.scanPair(text),
+    connectByIp: (text) => engine.connectByIp(text),
+    approveWebRequest: () => engine.approveWebRequest(),
+    rejectWebRequest: () => engine.rejectWebRequest(),
     restart: () => engine.restart(),
     clearError: () => engine.clearError(),
   }
@@ -138,6 +169,31 @@ export function SyncSessionProvider({
                 ? '已同意，正在建立直连…'
                 : '只有你点「同意」后才会建立连接；不想配对可以点「拒绝」。'}
             </p>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={state.webRequest?.status === 'pending'}
+        title="连接请求"
+        onClose={() => engine.rejectWebRequest()}
+        footer={
+          <>
+            <button className="btn btn-ghost" onClick={() => engine.rejectWebRequest()}>
+              拒绝
+            </button>
+            <button className="btn btn-primary" onClick={() => engine.approveWebRequest()}>
+              允许
+            </button>
+          </>
+        }
+      >
+        {state.webRequest && (
+          <div className="sync-pair-ask">
+            <p>
+              <strong>{state.webRequest.from}</strong> 请求与本机同步。
+            </p>
+            <p className="muted small">允许后对方会直接连上本机；不想连接可以点「拒绝」。</p>
           </div>
         )}
       </Modal>

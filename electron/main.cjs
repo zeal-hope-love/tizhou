@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, ipcMain, net, screen, shell } = require('electron')
 const path = require('node:path')
 const dgram = require('node:dgram')
+const http = require('node:http')
 const os = require('node:os')
 const { createAgentServer } = require('./agentServer.cjs')
 const { version: APP_VERSION } = require('../package.json')
@@ -10,6 +11,8 @@ const isDev = !app.isPackaged
 
 const UDP_PORT = 47833
 const UDP_BROADCAST = '255.255.255.255'
+// 网页端（Chrome 本地网络访问）使用的本机 HTTP 配对接口
+const SYNC_HTTP_PORT = 17872
 
 /** @type {import('node:dgram').Socket | null} */
 let udpSocket = null
@@ -218,6 +221,66 @@ function sendUdpPacket(payload, address) {
   udpSocket.send(payload, UDP_PORT, address, () => {})
 }
 
+/** @type {import('node:http').Server | null} */
+let syncHttpServer = null
+
+function startSyncHttpServer() {
+  if (syncHttpServer) return
+  const server = http.createServer((req, res) => {
+    void handleSyncHttpRequest(req, res)
+  })
+  server.on('error', (err) => console.error('[tizhou] sync http error:', err.message))
+  server.listen(SYNC_HTTP_PORT, '0.0.0.0', () => {
+    console.log(`[tizhou] sync http listening on ${SYNC_HTTP_PORT}`)
+  })
+  syncHttpServer = server
+}
+
+async function handleSyncHttpRequest(req, res) {
+  const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Tizhou-Token',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Private-Network': 'true',
+  }
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, cors)
+    res.end()
+    return
+  }
+  let body = ''
+  await new Promise((resolve) => {
+    req.setEncoding('utf8')
+    req.on('data', (chunk) => {
+      if (body.length < 2 * 1024 * 1024) body += chunk
+    })
+    req.on('end', resolve)
+    req.on('error', resolve)
+  })
+  const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1')
+  const payload = {
+    path: parsedUrl.pathname,
+    query: parsedUrl.search.startsWith('?') ? parsedUrl.search.slice(1) : parsedUrl.search,
+    method: req.method || 'GET',
+    body,
+    address: (req.socket.remoteAddress || '').replace(/^::ffff:/, ''),
+  }
+  let text = '{"ok":false,"error":"页面未就绪"}'
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const literal = JSON.stringify(JSON.stringify(payload))
+      const expression =
+        "window.__tizhouSyncHttp ? window.__tizhouSyncHttp(" + literal + ") : '{\"ok\":false,\"error\":\"页面未就绪\"}'"
+      const raw = await mainWindow.webContents.executeJavaScript(expression, true)
+      if (typeof raw === 'string' && raw) text = raw
+    }
+  } catch (err) {
+    text = JSON.stringify({ ok: false, error: err instanceof Error ? err.message : '处理失败' })
+  }
+  res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' })
+  res.end(text)
+}
+
 function registerIpc() {
   ipcMain.on('tizhou:titlebar-theme', (event, theme) => {
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -250,6 +313,21 @@ function registerIpc() {
     } catch {
       return ''
     }
+  })
+
+  // 本机局域网 IPv4：写进二维码，供扫码方在广播不通时直接单播
+  ipcMain.handle('tizhou:lan-addresses', () => {
+    const out = new Set()
+    try {
+      for (const list of Object.values(os.networkInterfaces())) {
+        for (const item of list || []) {
+          if (item.family === 'IPv4' && !item.internal) out.add(item.address)
+        }
+      }
+    } catch {
+      // 读取网卡失败时返回空数组
+    }
+    return [...out]
   })
 
   // 本地 Agent 接口：渲染进程决定启停，数据操作仍由页面执行
@@ -319,6 +397,7 @@ app.whenReady().then(() => {
   buildMenu()
   registerIpc()
   createWindow()
+  startSyncHttpServer()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -327,6 +406,13 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   if (agentServer) agentServer.stop()
+  if (syncHttpServer) {
+    try {
+      syncHttpServer.close()
+    } catch {
+      // ignore
+    }
+  }
 })
 
 app.on('window-all-closed', () => {

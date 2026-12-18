@@ -122,6 +122,142 @@ export function lanSupported(): boolean {
   return Boolean(window.tizhouHarmony?.startUdp || window.tizhouDesktop?.udpStart)
 }
 
+/** 配对二维码载荷：新版只带本机 IP、端口与一次性令牌；旧版字段仅用于兼容已发出的二维码 */
+export interface LanQrPayload {
+  v: number
+  token: string
+  /** 亮码设备的局域网 IPv4 地址（可能同时有 Wi-Fi 与热点地址） */
+  addrs: string[]
+  /** 配对 HTTP 端口，缺省为 17872 */
+  port?: number
+  /** 以下为旧版 v1 二维码字段，仅兼容使用 */
+  room?: string
+  inst?: string
+  device?: string
+  plat?: string
+  code?: string
+}
+
+const QR_PREFIX = 'TZQR1.'
+const QR_PAIR_PREFIX = 'tizhou://pair?'
+export const SYNC_HTTP_PORT = 17872
+
+export function isLanIPv4(value: string): boolean {
+  const parts = value.trim().split('.')
+  if (parts.length !== 4) return false
+  const nums = parts.map((item) => Number(item))
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  if (nums[0] === 0 || nums[0] === 127) return false
+  // 169.254.x.x 是链路本地地址，不能用于跨设备访问
+  if (nums[0] === 169 && nums[1] === 254) return false
+  return true
+}
+
+/** 取本机局域网 IPv4（桌面 IPC / 鸿蒙原生 getLanAddresses） */
+export async function collectLanAddresses(): Promise<string[]> {
+  const out = new Set<string>()
+  const add = (list: unknown) => {
+    if (!Array.isArray(list)) return
+    for (const item of list) {
+      if (typeof item === 'string' && isLanIPv4(item)) out.add(item)
+    }
+  }
+  try {
+    const desktop = window.tizhouDesktop
+    if (desktop?.lanAddresses) add(await desktop.lanAddresses())
+  } catch {
+    // 桌面端拿不到地址时退回广播
+  }
+  try {
+    const harmony = window.tizhouHarmony
+    if (harmony?.getLanAddresses) add(JSON.parse(harmony.getLanAddresses() || '[]'))
+  } catch {
+    // 鸿蒙端拿不到地址时退回广播
+  }
+  return [...out]
+}
+
+function fromBase64UrlUtf8(value: string): string {
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+  const binary = atob(padded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return new TextDecoder().decode(bytes)
+}
+
+/**
+ * 新版二维码只编码 IP、端口和一次性令牌，例如：
+ * tizhou://pair?ip=192.168.43.1,192.168.1.5&port=17872&token=ixxx
+ * 真正的 WebRTC 协商信息由扫码方通过 HTTP 接口按令牌向亮码方获取。
+ */
+export function encodeLanQr(payload: {
+  token: string
+  addrs?: string[]
+  port?: number
+}): string {
+  const addrs = (payload.addrs ?? []).filter(isLanIPv4)
+  const port = payload.port && payload.port > 0 ? payload.port : SYNC_HTTP_PORT
+  const query = [
+    `ip=${addrs.join(',')}`,
+    `port=${port}`,
+    `token=${encodeURIComponent(payload.token)}`,
+  ].join('&')
+  return QR_PAIR_PREFIX + query
+}
+
+export function decodeLanQr(text: string): LanQrPayload | null {
+  const trimmed = text.trim()
+  if (trimmed.toLowerCase().startsWith(QR_PAIR_PREFIX)) {
+    try {
+      const query = trimmed.slice(QR_PAIR_PREFIX.length)
+      const params = new URLSearchParams(query)
+      const token = params.get('token') || ''
+      if (!token) return null
+      const rawAddrs = (params.get('ip') || params.get('ips') || '').split(',')
+      const addrs = Array.from(
+        new Set(rawAddrs.map((item) => item.trim()).filter(isLanIPv4)),
+      )
+      const rawPort = Number(params.get('port') || '')
+      const port =
+        Number.isInteger(rawPort) && rawPort > 0 && rawPort < 65536
+          ? rawPort
+          : SYNC_HTTP_PORT
+      return { v: 2, token, addrs, port }
+    } catch {
+      return null
+    }
+  }
+  if (!trimmed.startsWith(QR_PREFIX)) return null
+  try {
+    const value = JSON.parse(fromBase64UrlUtf8(trimmed.slice(QR_PREFIX.length))) as Partial<LanQrPayload>
+    if (
+      value.v !== 1 ||
+      typeof value.room !== 'string' ||
+      typeof value.inst !== 'string' ||
+      typeof value.token !== 'string' ||
+      typeof value.code !== 'string' ||
+      !value.code
+    ) {
+      return null
+    }
+    return {
+      v: 1,
+      room: value.room,
+      inst: value.inst,
+      device: typeof value.device === 'string' ? value.device : '',
+      plat: typeof value.plat === 'string' ? value.plat : '',
+      token: value.token,
+      code: value.code,
+      addrs: Array.isArray(value.addrs)
+        ? value.addrs.filter((item): item is string => typeof item === 'string' && isLanIPv4(item))
+        : [],
+    }
+  } catch {
+    return null
+  }
+}
+
 export function isAppPlatform(): boolean {
   return Boolean(window.tizhouHarmony || window.tizhouDesktop)
 }

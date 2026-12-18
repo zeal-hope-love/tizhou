@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('tizhouDesktop', {
   setTitlebarTheme: (theme) => ipcRenderer.send('tizhou:titlebar-theme', theme),
   checkUpdate: () => ipcRenderer.invoke('tizhou:check-update'),
   hostname: () => ipcRenderer.invoke('tizhou:hostname'),
+  lanAddresses: () => ipcRenderer.invoke('tizhou:lan-addresses'),
   udpStart: () => ipcRenderer.send('tizhou:udp-start'),
   udpStop: () => ipcRenderer.send('tizhou:udp-stop'),
   udpAdvertise: (payloads) => ipcRenderer.send('tizhou:udp-advertise', payloads),

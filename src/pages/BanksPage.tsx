@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ArrowDownToLine,
   BookOpen,
@@ -9,6 +9,8 @@ import {
   Pencil,
   Plus,
   Sparkles,
+  Target,
+  XCircle,
   Trash2,
 } from 'lucide-react'
 import type { Bank, Folder } from '../types'
@@ -29,24 +31,23 @@ interface Props {
 }
 
 function OverviewStat({
+  icon,
   label,
   value,
-  accent,
+  tone,
 }: {
+  icon: ReactNode
   label: string
   value: number | string
-  accent?: 'err' | 'ai'
+  tone: 'blue' | 'green' | 'red' | 'violet'
 }) {
   return (
-    <div className="overview-stat">
-      <span
-        className={`overview-stat-num${accent === 'err' ? ' text-err' : ''}${
-          accent === 'ai' ? ' text-ai' : ''
-        }`}
-      >
-        {value}
+    <div className={`home-stat-card tone-${tone}`}>
+      <span className="home-stat-icon">{icon}</span>
+      <span className="home-stat-body">
+        <strong className="home-stat-value">{value}</strong>
+        <span className="home-stat-label">{label}</span>
       </span>
-      <span className="muted small">{label}</span>
     </div>
   )
 }
@@ -164,6 +165,10 @@ export function BanksPage({
     return seen ? Math.round((correct / seen) * 100) : 0
   })()
 
+  const progressPct = totalQuestions
+    ? Math.round((totalSeen / totalQuestions) * 100)
+    : 0
+
   const unfiledBanks = banks.filter(
     (b) => !b.folderId || !folders.some((f) => f.id === b.folderId),
   )
@@ -222,19 +227,57 @@ export function BanksPage({
           </div>
         </div>
 
-        <div className="overview-grid">
-          <OverviewStat label="题目总数" value={totalQuestions} />
-          <OverviewStat label="已练题" value={totalSeen} />
-          <OverviewStat label="总正确率" value={`${overallAccuracy}%`} />
-          <OverviewStat label="错题" value={totalWrong} accent="err" />
-          <OverviewStat label="AI 整理" value={totalAI} accent="ai" />
-          <OverviewStat label="文件夹" value={folders.length} />
+        <div className="overview-dashboard">
+          <div className="overview-progress">
+            <div
+              className="overview-ring"
+              style={{
+                background: `conic-gradient(#6d8dff 0 ${progressPct}%, var(--ring-track) ${progressPct}% 100%)`,
+              }}
+            >
+              <div className="overview-ring-inner">
+                <strong>{progressPct}%</strong>
+                <span>已练</span>
+              </div>
+            </div>
+            <div className="overview-progress-text">
+              <span className="overview-progress-label">答题记录</span>
+              <strong>
+                {totalSeen}
+                <em> / {totalQuestions} 题</em>
+              </strong>
+              <p className="muted small">
+                已练 {totalSeen} 题 · 错题 {totalWrong} 道
+              </p>
+            </div>
+          </div>
+          <div className="overview-metrics">
+            <OverviewStat
+              icon={<BookOpen size={17} />}
+              label="题目总数"
+              value={totalQuestions}
+              tone="blue"
+            />
+            <OverviewStat
+              icon={<Target size={17} />}
+              label="总正确率"
+              value={`${overallAccuracy}%`}
+              tone="green"
+            />
+            <OverviewStat
+              icon={<XCircle size={17} />}
+              label="错题"
+              value={totalWrong}
+              tone="red"
+            />
+            <OverviewStat
+              icon={<Sparkles size={17} />}
+              label="AI 整理"
+              value={totalAI}
+              tone="violet"
+            />
+          </div>
         </div>
-
-        <Progress value={totalQuestions ? (totalSeen / totalQuestions) * 100 : 0} />
-        <p className="muted small">
-          已练 {totalSeen} / {totalQuestions} 题 · 错题 {totalWrong} 道
-        </p>
       </section>
 
       <div className="section-title-row">

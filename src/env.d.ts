@@ -12,14 +12,6 @@ type DesktopUpdateResult =
     }
   | { ok: false; error: string }
 
-// 鸿蒙侧由原生发起网络请求（WebView 页面源于本地，直接 fetch 会被 CORS 拦截）
-interface HarmonyUpdatePayload {
-  id: string
-  ok: boolean
-  body?: string
-  error?: string
-}
-
 // 鸿蒙原生读取备份文件后的回传内容
 interface HarmonyBackupPayload {
   ok: boolean
@@ -75,6 +67,8 @@ interface Window {
     checkUpdate: () => Promise<DesktopUpdateResult>
     /** 计算机名，用于局域网设备列表显示 */
     hostname?: () => Promise<string>
+    /** 本机局域网 IPv4 地址，写进连接二维码供扫码方单播回传 */
+    lanAddresses?: () => Promise<string[]>
     udpStart?: () => void
     udpStop?: () => void
     udpAdvertise?: (payloads: string[]) => void
@@ -89,12 +83,13 @@ interface Window {
   }
   tizhouHarmony?: {
     setTheme: (theme: 'light' | 'dark') => void
-    checkUpdate: (requestId: string) => void
     openExternal?: (url: string) => void
     vibrate?: (duration?: number) => void
     saveBackup?: (content: string, fileName: string) => void
     pickBackup?: () => void
     startScan?: () => void
+    /** 本机局域网 IPv4 地址（JSON 数组），写进连接二维码供扫码方单播回传 */
+    getLanAddresses?: () => string
     startUdp?: () => void
     stopUdp?: () => void
     udpAdvertise?: (payloadsJson: string) => void
@@ -104,12 +99,13 @@ interface Window {
     agentConfigure?: (requestId: string, enabled: string) => void
     agentResetToken?: (requestId: string) => void
   }
-  __tizhouUpdateResult?: (payload: HarmonyUpdatePayload) => void
   __tizhouScanResult?: (payload: HarmonyScanPayload) => void
   __tizhouBackupStart?: () => void
   __tizhouBackupChunk?: (chunk: string) => void
   __tizhouBackupText?: (payload: HarmonyBackupPayload) => void
   __tizhouUdpMessage?: (payload: { data: string; address: string }) => void
+  /** 原生壳 → 页面：代理网页端发来的 /api/sync/* HTTP 请求（返回 JSON 字符串） */
+  __tizhouSyncHttp?: (requestJson: string) => string
   /** 鸿蒙原生 → 页面：把局域网 HTTP 请求转成一次 Agent 调用 */
   __tizhouAgentBegin?: (action: string, metaJson: string) => void
   __tizhouAgentChunk?: (chunk: string) => void

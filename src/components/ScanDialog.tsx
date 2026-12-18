@@ -84,7 +84,7 @@ export function ScanDialog({ onResult, onClose }: Props) {
             <div className="scan-view">
               <video ref={videoRef} playsInline muted />
             </div>
-            <p className="muted small">把另一台设备的二维码放进取景框内</p>
+            <p className="muted small">把另一台设备的二维码放进取景框内，识别后会自动配对</p>
           </>
         )}
       </div>

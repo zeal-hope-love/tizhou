@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import {
   ArrowLeft,
   ArrowRightLeft,
   ArrowUpFromLine,
+  ChevronsRight,
   Copy,
   DatabaseZap,
+  Focus,
   ListChecks,
   Moon,
+  MoveHorizontal,
   Monitor,
   Palette,
   Plug,
@@ -15,8 +18,10 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  Vibrate,
 } from 'lucide-react'
-import type { AppSettings, Bank, Folder, PracticeProgress, ThemeMode } from '../types'
+import type { AnswerRecord, AppSettings, Bank, Folder, PracticeProgress, SwipeDistance, ThemeMode } from '../types'
+import { SWIPE_DISTANCE_OPTIONS, swipeThresholdPx } from '../lib/swipe'
 import { buildBackup, downloadBackup } from '../lib/backup'
 import { clearAllData } from '../storage'
 import {
@@ -32,6 +37,7 @@ interface Props {
   banks: Bank[]
   folders: Folder[]
   progress: Record<string, PracticeProgress>
+  history: AnswerRecord[]
   theme: ThemeMode
   resolvedTheme: 'light' | 'dark'
   onSave: (settings: AppSettings) => void
@@ -40,11 +46,87 @@ interface Props {
   onBack: () => void
 }
 
+const DEMO_QUESTIONS = [
+  { title: '示例题 1 / 3', text: '在卡片上左右滑动，感受当前档位的触发距离。' },
+  { title: '示例题 2 / 3', text: '滑得够远就会切换，不够远会告诉你还差多少。' },
+  { title: '示例题 3 / 3', text: '换到上面的档位，再回来滑一下试试。' },
+]
+
+function SwipeDemoCard({ threshold }: { threshold: number }) {
+  const [index, setIndex] = useState(0)
+  const [drag, setDrag] = useState(0)
+  const [hint, setHint] = useState('')
+  const start = useRef<number | null>(null)
+
+  useEffect(() => {
+    setHint('')
+  }, [threshold])
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    start.current = e.clientX
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // ignore
+    }
+    setHint('')
+  }
+
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (start.current === null) return
+    setDrag(e.clientX - start.current)
+  }
+
+  const finish = (e: PointerEvent<HTMLDivElement>) => {
+    if (start.current === null) return
+    const dx = e.clientX - start.current
+    start.current = null
+    setDrag(0)
+    if (Math.abs(dx) < threshold) {
+      setHint(`未触发：还差 ${Math.max(1, Math.ceil(threshold - Math.abs(dx)))}px`)
+      return
+    }
+    const delta = dx < 0 ? 1 : -1
+    setIndex((i) => (i + delta + DEMO_QUESTIONS.length) % DEMO_QUESTIONS.length)
+    setHint(dx < 0 ? '已触发 → 下一题' : '已触发 → 上一题')
+  }
+
+  const onPointerCancel = () => {
+    start.current = null
+    setDrag(0)
+  }
+
+  return (
+    <div className="swipe-demo">
+      <div className="swipe-demo-head">
+        <span className="label">滑动示例</span>
+        <span className="muted small">当前档位 {threshold}px · 左右滑动试试</span>
+      </div>
+      <div
+        className="swipe-demo-card"
+        style={{ transform: `translateX(${drag}px)` }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={finish}
+        onPointerCancel={onPointerCancel}
+        role="group"
+        aria-label="滑动示例卡片"
+      >
+        <span className="swipe-demo-no">{DEMO_QUESTIONS[index].title}</span>
+        <p>{DEMO_QUESTIONS[index].text}</p>
+      </div>
+      <p className="swipe-demo-hint">{hint || '向左或向右滑一下'}</p>
+    </div>
+  )
+}
+
 export function SettingsPage({
   settings,
   banks,
   folders,
   progress,
+  history,
   theme,
   resolvedTheme,
   onSave,
@@ -58,7 +140,7 @@ export function SettingsPage({
   const [clearOpen, setClearOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportIds, setExportIds] = useState<Set<string>>(new Set())
-  const [exportProgress, setExportProgress] = useState(true)
+  const [exportRecords, setExportRecords] = useState(true)
 
   const agentSupported = Boolean(
     window.tizhouDesktop?.agentStatus || window.tizhouHarmony?.agentStatus,
@@ -145,6 +227,15 @@ export function SettingsPage({
     const next = !instantJudge
     onSave({ ...settings, instantJudge: next })
   }
+  const autoNextOnCorrect = settings.autoNextOnCorrect === true
+  const toggleAutoNextOnCorrect = () =>
+    onSave({ ...settings, autoNextOnCorrect: !autoNextOnCorrect })
+  const hapticsEnabled = settings.hapticsEnabled !== false
+  const toggleHaptics = () => onSave({ ...settings, hapticsEnabled: !hapticsEnabled })
+  const focusMode = settings.focusMode === true
+  const toggleFocusMode = () => onSave({ ...settings, focusMode: !focusMode })
+  const swipeDistance = settings.swipeDistance
+  const selectSwipeDistance = (next: SwipeDistance) => onSave({ ...settings, swipeDistance: next })
 
   const handleClear = () => {
     clearAllData()
@@ -153,7 +244,7 @@ export function SettingsPage({
 
   const openExport = () => {
     setExportIds(new Set(banks.map((b) => b.id)))
-    setExportProgress(true)
+    setExportRecords(true)
     setExportOpen(true)
   }
 
@@ -172,9 +263,10 @@ export function SettingsPage({
       toast('请至少选择一个题库', 'err')
       return
     }
-    const backup = buildBackup(banks, folders, progress, {
+    const backup = buildBackup(banks, folders, progress, history, {
       bankIds: ids,
-      includeProgress: exportProgress,
+      includeProgress: exportRecords,
+      includeHistory: exportRecords,
     })
     downloadBackup(backup)
     setExportOpen(false)
@@ -183,7 +275,7 @@ export function SettingsPage({
 
   const agentPrompt =
     agent?.enabled && agent.url && agent.token
-      ? `请通过题舟接口帮我管理题库：接口地址 ${agent.url}，请求头 Authorization: Bearer ${agent.token}。先 GET ${agent.url}/ping 确认连通、GET ${agent.url}/banks 查看题库、GET ${agent.url}/banks/{id}/questions 读取题目；写回用 POST ${agent.url}/import，请求体为 {"app":"tizhou","version":2,"mode":"append|update|replace","banks":[{"name":"题库名","questions":[{"stem":"题干","options":["选项A","选项B"],"answer":"A","explanation":"解析","tip":"记忆技巧"}]}]}（append 追加去重，update 按 id 或 fingerprint 回写答案/解析，replace 整库替换），完成后把结果告诉我。`
+      ? `你是 AI Agent。请通过题舟接口帮我管理题库：接口地址 ${agent.url}，请求头 Authorization: Bearer ${agent.token}。先 GET ${agent.url}/ping 确认连通，再 GET ${agent.url}/help 查看全部功能和用法。`
       : ''
 
   return (
@@ -231,6 +323,27 @@ export function SettingsPage({
               已跟随系统，当前系统为{resolvedTheme === 'dark' ? '深色' : '浅色'}。
             </p>
           )}
+
+          <div className="pref-row focus-setting">
+            <div className="pref-text">
+              <strong>
+                <Focus size={16} /> 专注模式
+              </strong>
+              <p className="muted small">
+                切换为高级黑白配色，去掉彩色与装饰性渐变，弱化视觉干扰，把注意力放回题目本身。
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={focusMode}
+              aria-label="专注模式"
+              className={`switch${focusMode ? ' on' : ''}`}
+              onClick={toggleFocusMode}
+            >
+              <span className="switch-dot" />
+            </button>
+          </div>
         </section>
 
         <section className="card settings-card">
@@ -258,6 +371,65 @@ export function SettingsPage({
               <span className="switch-dot" />
             </button>
           </div>
+
+          <div className="pref-row">
+            <div className="pref-text">
+              <strong><ChevronsRight size={16} /> 答对自动下一题</strong>
+              <p className="muted small">
+                答题练习中答对后短暂停留，随后自动进入下一题；答错或查看答案时仍停在本题。默认关闭。
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoNextOnCorrect}
+              aria-label="答对自动下一题"
+              className={`switch${autoNextOnCorrect ? ' on' : ''}`}
+              onClick={toggleAutoNextOnCorrect}
+            >
+              <span className="switch-dot" />
+            </button>
+          </div>
+
+          <div className="pref-row">
+            <div className="pref-text">
+              <strong><Vibrate size={16} /> 答题震动反馈</strong>
+              <p className="muted small">选中选项、判分时轻震一下，需要设备支持，默认开启。</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={hapticsEnabled}
+              aria-label="答题震动反馈"
+              className={`switch${hapticsEnabled ? ' on' : ''}`}
+              onClick={toggleHaptics}
+            >
+              <span className="switch-dot" />
+            </button>
+          </div>
+
+          <div className="swipe-setting">
+            <div className="pref-text">
+              <strong><MoveHorizontal size={16} /> 左右滑动切题</strong>
+              <p className="muted small">在题目卡片上左右滑动可切换上一题 / 下一题，距离越短越灵敏。</p>
+            </div>
+            <div className="swipe-levels" role="radiogroup" aria-label="左右滑动切题距离">
+              {SWIPE_DISTANCE_OPTIONS.map((option) => (
+                <button
+                  key={option.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={swipeDistance === option.key}
+                  className={`swipe-level${swipeDistance === option.key ? ' active' : ''}`}
+                  onClick={() => selectSwipeDistance(option.key)}
+                >
+                  <strong>{option.label}</strong>
+                  <span>{option.description}</span>
+                </button>
+              ))}
+            </div>
+            <SwipeDemoCard threshold={swipeThresholdPx(swipeDistance)} />
+          </div>
         </section>
 
         {agentSupported && (
@@ -268,8 +440,8 @@ export function SettingsPage({
               </h2>
               <p className="muted small">
                 {agentIsDesktop
-                  ? '开启后，你自己的 AI Agent 可以通过本地 HTTP 接口直接读写题库：检查答案、补解析、写记忆技巧，也可以整库导入。'
-                  : '开启后，同一 Wi-Fi 下的电脑可以让 AI Agent 通过局域网接口直接读写题库：检查答案、补解析、写记忆技巧，也可以整库导入。'}
+                  ? '开启后，你自己的 AI Agent 可以通过本地 HTTP 接口直接读写题库：检查答案、补解析、写记忆技巧，也可以整库导入；还能查看当前正在做的题、答题记录和答题统计。'
+                  : '开启后，同一 Wi-Fi 下的电脑可以让 AI Agent 通过局域网接口直接读写题库：检查答案、补解析、写记忆技巧，也可以整库导入；还能查看当前正在做的题、答题记录和答题统计。'}
               </p>
             </div>
 
@@ -301,14 +473,14 @@ export function SettingsPage({
                   <div className="agent-prompt-head">
                     <strong>复制给 AI 的引导语（已含地址和 Token）</strong>
                     <span className="muted small">
-                      点右下角「复制给 AI 的话」，整段粘贴给 Claude Code、Codex、Cursor 等 AI，它会按接口读写题库。
+                      点右下角「复制给 AI 的话」，整段粘贴给 Claude Code、Codex、Cursor 等 AI；它会先连上接口，再自己查询可用功能。
                     </span>
                   </div>
                   {agentPrompt ? (
                     <>
                       <textarea
                         readOnly
-                        rows={5}
+                        rows={3}
                         value={agentPrompt}
                         onFocus={(e) => e.currentTarget.select()}
                         aria-label="给 AI 的引导语"
@@ -388,7 +560,7 @@ export function SettingsPage({
             </li>
             <li>
               <ShieldCheck size={15} />
-              导出时可勾选需要备份的题库，可选择是否带上练习进度；备份不包含 Token。
+              导出时可勾选需要备份的题库，可选择是否带上答题记录；备份不包含 Token。
             </li>
             <li>
               <DatabaseZap size={15} />
@@ -488,16 +660,16 @@ export function SettingsPage({
         <div className="pick-toggles">
           <div className="pref-row">
             <div className="pref-text">
-              <strong>练习进度</strong>
-              <p className="muted small">上次练到第几题、考试作答与剩余时间</p>
+              <strong>答题记录</strong>
+              <p className="muted small">各题库的答题记录（当前进度与逐次作答，可选），不打开只导出题库和题目</p>
             </div>
             <button
               type="button"
               role="switch"
-              aria-checked={exportProgress}
-              aria-label="导出练习进度"
-              className={`switch${exportProgress ? ' on' : ''}`}
-              onClick={() => setExportProgress((v) => !v)}
+              aria-checked={exportRecords}
+              aria-label="导出答题记录"
+              className={`switch${exportRecords ? ' on' : ''}`}
+              onClick={() => setExportRecords((v) => !v)}
             >
               <span className="switch-dot" />
             </button>

@@ -7,14 +7,22 @@ import {
   Clock,
   X,
 } from 'lucide-react'
-import type { Bank, PracticeConfig, Question } from '../types'
+import type { AppSettings, Bank, PracticeConfig, Question, SwipeDistance } from '../types'
 import { answerDisplay, gradeAnswer, shuffle, truncate, TYPE_LABEL } from '../lib/utils'
+import { swipeThresholdPx } from '../lib/swipe'
+import { useSessionSeconds, useStudyTimer } from '../lib/study'
 import { TypeBadge, AIBadge, EmptyState } from '../components/ui'
 import { Modal } from '../components/Modal'
+import { QuestionOverviewSheet } from '../components/QuestionOverviewSheet'
+import { PracticeInfoSheet } from '../components/PracticeInfoSheet'
 
 interface Props {
   bank: Bank
   config: PracticeConfig
+  /** 全局设置：在考试概览弹窗里读取并修改答题偏好 */
+  settings: AppSettings
+  /** 左右滑动切题的距离档位 */
+  swipeDistance: SwipeDistance
   initial?: {
     queueIds: string[]
     index: number
@@ -22,7 +30,9 @@ interface Props {
     remainingSeconds?: number
   }
   onExit: () => void
-  onApplyResults: (results: { id: string; correct: boolean }[]) => void
+  /** 在考试概览弹窗里修改答题偏好：写入全局设置并即时生效 */
+  onUpdateSettings: (patch: Partial<AppSettings>) => void
+  onApplyResults: (results: { id: string; correct: boolean; userAnswer?: string }[]) => void
   onProgress?: (
     queueIds: string[],
     index: number,
@@ -56,13 +66,20 @@ export function ExamPage(props: Props) {
 function ExamSession({
   bank,
   config,
+  settings,
+  swipeDistance,
   initial,
   onExit,
+  onUpdateSettings,
   onApplyResults,
   onProgress,
   onFinish,
   onRestart,
 }: Props & { onRestart: () => void }) {
+  useStudyTimer()
+  // 本次考试已进行的时长：仅页面可见时累计
+  const sessionSeconds = useSessionSeconds()
+
   const [queue] = useState<Question[]>(() => {
     if (initial?.queueIds.length) {
       const map = new Map(bank.questions.map((q) => [q.id, q]))
@@ -92,6 +109,8 @@ function ExamSession({
   const [results, setResults] = useState<ExamItem[] | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false)
+  const [overviewOpen, setOverviewOpen] = useState(false)
+  const [infoOpen, setInfoOpen] = useState(false)
   const submittedRef = useRef(false)
   const onProgressRef = useRef(onProgress)
   onProgressRef.current = onProgress
@@ -101,6 +120,10 @@ function ExamSession({
   const current = queue[index]
   const answeredCount = queue.filter((q) => (answers[q.id] ?? '').trim()).length
   const unanswered = queue.length - answeredCount
+  const examCorrectCount = queue.filter(
+    (q) => (answers[q.id] ?? '').trim() && gradeAnswer(q, answers[q.id] ?? ''),
+  ).length
+  const examWrongCount = answeredCount - examCorrectCount
 
   const saveProgress = useCallback(() => {
     if (submittedRef.current || results || !queue.length) return
@@ -141,7 +164,7 @@ function ExamSession({
       const user = answers[q.id] ?? ''
       return { q, user, correct: q.answer ? gradeAnswer(q, user) : false }
     })
-    onApplyResults(items.map((i) => ({ id: i.q.id, correct: i.correct })))
+    onApplyResults(items.map((i) => ({ id: i.q.id, correct: i.correct, userAnswer: i.user })))
     setResults(items)
     setConfirmOpen(false)
     onFinish?.()
@@ -218,7 +241,7 @@ function ExamSession({
     const t = e.changedTouches[0]
     const dx = t.clientX - start.x
     const dy = t.clientY - start.y
-    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.4) return
+    if (Math.abs(dx) < swipeThresholdPx(swipeDistance) || Math.abs(dx) < Math.abs(dy) * 1.4) return
     if (dx < 0) {
       if (index + 1 < queue.length) setIndex(index + 1)
     } else if (index > 0) {
@@ -329,7 +352,18 @@ function ExamSession({
         >
           <ArrowLeft size={16} /> 退出
         </button>
-        <h1>模拟考试</h1>
+        <h1>
+          <button
+            type="button"
+            className="practice-title-btn"
+            onClick={() => setInfoOpen(true)}
+            aria-label="查看考试概览与答题设置"
+            aria-haspopup="dialog"
+            aria-expanded={infoOpen}
+          >
+            模拟考试
+          </button>
+        </h1>
         <div className="exam-head-right">
           {config.examMinutes > 0 ? (
             <span className={`timer${remaining <= 60 ? ' timer-warn' : ''}`}>
@@ -356,9 +390,14 @@ function ExamSession({
             onTouchCancel={handleTouchCancel}
           >
             <div className="question-meta">
-              <span className="counter">
+              <button
+                type="button"
+                className="counter counter-btn"
+                onClick={() => setOverviewOpen(true)}
+                aria-label="打开答题卡"
+              >
                 第 {index + 1} / {queue.length} 题
-              </span>
+              </button>
               <TypeBadge type={current.type} />
               <span className="muted ml-auto">{examTypes}</span>
             </div>
@@ -421,7 +460,7 @@ function ExamSession({
                 <ChevronLeft size={16} /> 上一题
               </button>
               <button
-                className="btn btn-primary"
+                className="btn btn-primary practice-next-btn"
                 disabled={index + 1 >= queue.length}
                 onClick={() => setIndex(index + 1)}
               >
@@ -494,6 +533,54 @@ function ExamSession({
       >
         <p>考试尚未提交，退出后作答和剩余时间会保留，下次可从题库继续。确定退出吗？</p>
       </Modal>
+
+      <QuestionOverviewSheet
+        open={overviewOpen}
+        onClose={() => setOverviewOpen(false)}
+        title="答题卡"
+        current={index + 1}
+        total={queue.length}
+        accuracy={{
+          value: answeredCount ? Math.round((examCorrectCount / answeredCount) * 100) : null,
+          hint: answeredCount ? `答对 ${examCorrectCount} / 已答 ${answeredCount}` : '暂无作答',
+        }}
+        stats={[
+          { label: '共', value: queue.length },
+          { label: '已答', value: answeredCount },
+          { label: '答对', value: examCorrectCount, tone: 'ok' },
+          { label: '答错', value: examWrongCount, tone: 'err' },
+          { label: '未答', value: unanswered },
+        ]}
+        items={queue.map((q, i) => {
+          const answered = (answers[q.id] ?? '').trim()
+          return {
+            label: i + 1,
+            status: answered
+              ? gradeAnswer(q, answers[q.id] ?? '')
+                ? 'correct'
+                : 'wrong'
+              : 'unanswered',
+            current: i === index,
+            onClick: () => {
+              setOverviewOpen(false)
+              setIndex(i)
+            },
+          }
+        })}
+      />
+      <PracticeInfoSheet
+        open={infoOpen}
+        onClose={() => setInfoOpen(false)}
+        mode="exam"
+        seconds={sessionSeconds}
+        prefs={{
+          instantJudge: settings.instantJudge !== false,
+          autoNextOnCorrect: settings.autoNextOnCorrect === true,
+          hapticsEnabled: settings.hapticsEnabled !== false,
+          swipeDistance,
+        }}
+        onChangePrefs={onUpdateSettings}
+      />
     </div>
   )
 }

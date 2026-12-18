@@ -1,4 +1,4 @@
-import type { Bank, QOption, QType, Question } from '../types'
+import type { AnswerRecord, Bank, PracticeProgress, QOption, QType, Question } from '../types'
 import { normalizeText, sanitizeAnswer, uid } from './utils'
 import { inferType } from './parse/text'
 
@@ -446,7 +446,7 @@ export function applyAgentImport(
   return { banks: next, summary }
 }
 
-/** 提供给 Agent 的题目结构，带 id 和指纹，便于下一轮回写 */
+/** 提供给 Agent 的题目结构，带 id、指纹与学习状态 */
 export function agentQuestionView(q: Question) {
   return {
     id: q.id,
@@ -457,6 +457,55 @@ export function agentQuestionView(q: Question) {
     answer: q.answer,
     explanation: q.explanation,
     tip: q.tip,
+    seenCount: q.seenCount,
+    correctCount: q.correctCount,
+    wrong: q.wrong,
+  }
+}
+
+/** 提供给 Agent 的答题记录（当前进度）结构：当前题目 + 本次队列状态 */
+export function agentProgressView(bank: Bank, progress: PracticeProgress) {
+  const total = progress.queueIds.length
+  const index = total ? Math.min(Math.max(0, progress.index), total - 1) : 0
+  const questionId = total ? (progress.queueIds[index] ?? null) : null
+  const question = questionId
+    ? (bank.questions.find((q) => q.id === questionId) ?? null)
+    : null
+  return {
+    bankId: bank.id,
+    bankName: bank.name,
+    mode: progress.mode,
+    config: progress.config,
+    index,
+    total,
+    queueIds: progress.queueIds,
+    questionId,
+    question: question ? agentQuestionView(question) : null,
+    answers: progress.answers ?? {},
+    answeredCount: Object.values(progress.answers ?? {}).filter((value) => value.trim()).length,
+    remainingSeconds: progress.remainingSeconds ?? null,
+    updatedAt: progress.updatedAt,
+  }
+}
+
+/** 提供给 Agent 的题库学习概况 */
+export function agentBankSummary(bank: Bank) {
+  let seenTotal = 0
+  let correctTotal = 0
+  let studiedCount = 0
+  let wrongCount = 0
+  for (const q of bank.questions) {
+    seenTotal += q.seenCount
+    correctTotal += q.correctCount
+    if (q.seenCount > 0) studiedCount += 1
+    if (q.wrong) wrongCount += 1
+  }
+  return {
+    studiedCount,
+    wrongCount,
+    seenTotal,
+    correctTotal,
+    accuracy: seenTotal ? Math.round((correctTotal / seenTotal) * 100) : 0,
   }
 }
 
@@ -471,4 +520,21 @@ export function summariseImport(summary: AgentImportSummary): string {
   if (summary.skipped) parts.push(`跳过重复 ${summary.skipped} 题`)
   if (summary.notFound) parts.push(`未匹配 ${summary.notFound} 题`)
   return parts.length ? parts.join('，') : '没有需要写入的题目'
+}
+
+/** 答题记录中的单次作答，附带题目快照（题目已删除时为 null） */
+export function agentHistoryView(record: AnswerRecord, bank?: Bank) {
+  const question = bank?.questions.find((q) => q.id === record.questionId) ?? null
+  return {
+    id: record.id,
+    bankId: record.bankId,
+    bankName: bank?.name ?? '',
+    questionId: record.questionId,
+    questionStem: question?.stem ?? null,
+    question: question ? agentQuestionView(question) : null,
+    mode: record.mode,
+    correct: record.correct,
+    userAnswer: record.userAnswer,
+    createdAt: record.createdAt,
+  }
 }

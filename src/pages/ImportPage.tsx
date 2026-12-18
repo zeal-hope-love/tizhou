@@ -39,8 +39,8 @@ interface Props {
     folderId?: string,
   ) => void
   /** Agent 导出的 JSON：直接写入题库，不走预览 */
-  onAgentImport: (payload: ParsedAgentImport) => unknown
-  /** 题库备份 JSON：合并恢复题库、文件夹与练习进度 */
+  onAgentImport: (payload: ParsedAgentImport, folderId?: string) => unknown
+  /** 题库备份 JSON：合并恢复题库、文件夹与答题记录 */
   onRestoreBackup: (text: string) => unknown
 }
 
@@ -107,10 +107,10 @@ export function ImportPage({
             throw new Error('JSON 格式不正确，请检查文件内容')
           }
           if (looksLikeBackup(raw)) {
-            // 题库备份：合并恢复题库、文件夹与练习进度
+            // 题库备份：合并恢复题库、文件夹与答题记录
             onRestoreBackup(text)
           } else {
-            onAgentImport(parseAgentImport(raw))
+            onAgentImport(parseAgentImport(raw), folderId || undefined)
           }
         }
         if (files.length > jsonFiles.length) {
@@ -133,6 +133,7 @@ export function ImportPage({
     setError('')
     const items: DraftItem[] = []
     const failed: string[] = []
+    const failedDetails: { name: string; reason: string }[] = []
     for (const file of list) {
       try {
         const result = await parseFile(file)
@@ -144,9 +145,11 @@ export function ImportPage({
             sourceName,
           })),
         )
-        if (result.warnings.length) toast(result.warnings[0], 'info')
-      } catch {
+        if (result.warnings.length) toast(result.warnings.join('；'), 'info')
+      } catch (err) {
         failed.push(file.name)
+        const reason = err instanceof Error ? err.message.trim() : ''
+        if (reason) failedDetails.push({ name: file.name, reason })
       }
     }
     if (items.length) {
@@ -162,7 +165,13 @@ export function ImportPage({
       )
     } else {
       setError(
-        failed.length ? `解析失败：${failed.join('、')}` : '没有识别到题目，请检查文件格式',
+        failedDetails.length
+          ? failedDetails.length === 1 && failed.length === 1
+            ? failedDetails[0].reason
+            : `解析失败：${failedDetails.map((d) => `${d.name}：${d.reason}`).join('；')}`
+          : failed.length
+            ? `解析失败：${failed.join('、')}`
+            : '没有识别到题目，请检查文件格式',
       )
     }
     if (failed.length && items.length) {
@@ -263,15 +272,29 @@ export function ImportPage({
               {parsing ? <UploadCloud size={30} /> : <FileSpreadsheet size={30} />}
             </div>
             <h3>{parsing ? '正在解析文件…' : '拖拽文件到这里，或点击选择（可多选）'}</h3>
-            <p>
-              支持 Excel（.xlsx / .xls / .csv）、Word（.docx）、PDF（文字版）、TXT，以及 Agent 导出的 JSON
-            </p>
-            <p className="muted">
-              JSON 支持题库备份恢复与 Agent 写入；扫描件可交给你自己的 AI Agent 识别后导出 JSON
+            <p>支持 Excel、Word、PDF、TXT、Markdown、JSON</p>
+            <p className="dropzone-hint">
+              PDF 只识别文字层，没有识别到文字时可能是图片 PDF
             </p>
           </div>
 
           {error && <div className="alert alert-err">{error}</div>}
+
+          {!bank && (
+            <div className="form-row">
+              <label className="field">
+                <span>导入到文件夹</span>
+                <select value={folderId} onChange={(e) => setFolderId(e.target.value)}>
+                  <option value="">未分类</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
 
           <div className="import-tips">
             <div className="import-tip">
@@ -286,7 +309,7 @@ export function ImportPage({
               <div>
                 <strong>JSON 导入</strong>
                 <p>
-                  备份文件会合并恢复题库与练习进度；Agent 导出的题库 JSON 会直接写入。
+                  备份文件会合并恢复题库与答题记录；Agent 导出的题库 JSON 会直接写入。
                 </p>
               </div>
             </div>

@@ -15,21 +15,25 @@ import {
   Settings as SettingsIcon,
 } from 'lucide-react'
 import type {
+  AnswerRecord,
   AppSettings,
   Bank,
   Folder,
   PracticeConfig,
   PracticeProgress,
+  PracticeSessionState,
   QuestionDraft,
   View,
 } from './types'
 import {
   loadBanks,
   loadFolders,
+  loadHistory,
   loadProgress,
   loadSettings,
   saveBanks,
   saveFolders,
+  saveHistory,
   saveProgress,
   saveSettings,
 } from './storage'
@@ -46,6 +50,9 @@ import { SyncSessionProvider } from './components/SyncSessionProvider'
 import { AboutPage } from './pages/AboutPage'
 import { WelcomeIntro } from './components/WelcomeIntro'
 import {
+  agentBankSummary,
+  agentHistoryView,
+  agentProgressView,
   agentQuestionView,
   applyAgentImport,
   parseAgentImport,
@@ -53,6 +60,7 @@ import {
   type ParsedAgentImport,
 } from './lib/agent'
 import { installAgentBridge } from './lib/agentBridge'
+import { loadStudySeconds } from './lib/study'
 import { useToast } from './components/Toast'
 import appIcon from './assets/app-icon.png'
 
@@ -120,6 +128,7 @@ export function App() {
   const [folders, setFolders] = useState<Folder[]>(loadFolders)
   const [settings, setSettings] = useState<AppSettings>(loadSettings)
   const [progress, setProgress] = useState<Record<string, PracticeProgress>>(loadProgress)
+  const [answerHistory, setAnswerHistory] = useState<AnswerRecord[]>(loadHistory)
   const [view, setView] = useState<View>({ name: 'banks' })
   const [theme, setTheme] = useState<ThemeMode>(loadTheme)
   const [systemDark, setSystemDark] = useState<boolean>(prefersDark)
@@ -132,6 +141,10 @@ export function App() {
   const historyReady = useRef(false)
   const skipHistoryPush = useRef(false)
   const banksRef = useRef<Bank[]>(banks)
+  const foldersRef = useRef<Folder[]>(folders)
+  const progressRef = useRef(progress)
+  const viewRef = useRef(view)
+  const answerHistoryRef = useRef<AnswerRecord[]>(answerHistory)
 
   const secondaryView =
     view.name === 'bank' ||
@@ -247,6 +260,13 @@ export function App() {
     }
   }, [theme, resolvedTheme])
 
+  // 专注模式：把开关状态写到根元素，交给样式表统一降饱和
+  useEffect(() => {
+    const root = document.documentElement
+    if (settings.focusMode) root.dataset.focus = '1'
+    else delete root.dataset.focus
+  }, [settings.focusMode])
+
   useEffect(() => {
     const desktop = window.tizhouDesktop
     if (desktop) {
@@ -269,6 +289,11 @@ export function App() {
     banksRef.current = banks
   }, [banks])
 
+  useEffect(() => {
+    answerHistoryRef.current = answerHistory
+    saveHistory(answerHistory)
+  }, [answerHistory])
+
   // 桌面端按设置启停本地 Agent 接口；网页与鸿蒙没有这个能力
   useEffect(() => {
     const desktop = window.tizhouDesktop
@@ -277,6 +302,46 @@ export function App() {
       .agentConfigure({ enabled: settings.agentEnabled !== false })
       .catch(() => {})
   }, [settings.agentEnabled])
+
+  const collectAgentProgress = () => {
+    const items = Object.values(progressRef.current).flatMap((record) => {
+      const bank = banksRef.current.find((b) => b.id === record.bankId)
+      return bank ? [agentProgressView(bank, record)] : []
+    })
+    items.sort((a, b) => b.updatedAt - a.updatedAt)
+    return { total: items.length, progress: items, studySeconds: loadStudySeconds() }
+  }
+
+  const collectAgentHistory = (options: {
+    limit: number
+    offset: number
+    bankId?: string
+    questionId?: string
+    wrongOnly?: boolean
+  }) => {
+    const safeLimit = Math.max(1, Math.min(2000, Number.isFinite(options.limit) ? options.limit : 200))
+    const safeOffset = Math.max(0, Number.isFinite(options.offset) ? options.offset : 0)
+    const filtered = answerHistoryRef.current
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .filter(
+        (record) =>
+          (!options.bankId || record.bankId === options.bankId) &&
+          (!options.questionId || record.questionId === options.questionId) &&
+          (!options.wrongOnly || !record.correct),
+      )
+    const records = filtered.slice(safeOffset, safeOffset + safeLimit).map((record) => {
+      const bank = banksRef.current.find((b) => b.id === record.bankId)
+      return agentHistoryView(record, bank)
+    })
+    return {
+      total: filtered.length,
+      offset: safeOffset,
+      limit: safeLimit,
+      records,
+      studySeconds: loadStudySeconds(),
+    }
+  }
 
   useEffect(() => {
     const dispose = installAgentBridge({
@@ -288,9 +353,76 @@ export function App() {
           createdAt: bank.createdAt,
           updatedAt: bank.updatedAt,
           folderId: bank.folderId,
+          ...agentBankSummary(bank),
         })),
         total: banksRef.current.length,
       }),
+      listFolders: () => ({
+        folders: foldersRef.current.map((folder) => ({
+          id: folder.id,
+          name: folder.name,
+          createdAt: folder.createdAt,
+          bankCount: banksRef.current.filter((bank) => bank.folderId === folder.id).length,
+        })),
+        total: foldersRef.current.length,
+        uncategorized: banksRef.current.filter((bank) => !bank.folderId).length,
+      }),
+      createFolder: (name) => {
+        const trimmed = name.trim()
+        if (!trimmed) throw new Error('文件夹名称不能为空')
+        if (foldersRef.current.some((folder) => folder.name === trimmed)) {
+          throw new Error(`已存在同名文件夹：${trimmed}`)
+        }
+        const folder: Folder = { id: uid(), name: trimmed, createdAt: Date.now() }
+        const next = [...foldersRef.current, folder]
+        foldersRef.current = next
+        setFolders(next)
+        return { folder, total: next.length }
+      },
+      renameFolder: (id, name) => {
+        const trimmed = name.trim()
+        if (!trimmed) throw new Error('文件夹名称不能为空')
+        const current = foldersRef.current.find((folder) => folder.id === id)
+        if (!current) throw new Error(`没有找到文件夹：${id}`)
+        const next = foldersRef.current.map((folder) =>
+          folder.id === id ? { ...folder, name: trimmed } : folder,
+        )
+        foldersRef.current = next
+        setFolders(next)
+        return { folder: { ...current, name: trimmed } }
+      },
+      deleteFolder: (id) => {
+        const current = foldersRef.current.find((folder) => folder.id === id)
+        if (!current) throw new Error(`没有找到文件夹：${id}`)
+        const nextFolders = foldersRef.current.filter((folder) => folder.id !== id)
+        foldersRef.current = nextFolders
+        setFolders(nextFolders)
+        setBanks((prev) => {
+          const next = prev.map((bank) =>
+            bank.folderId === id ? { ...bank, folderId: undefined, updatedAt: Date.now() } : bank,
+          )
+          banksRef.current = next
+          return next
+        })
+        return { deleted: true, id, name: current.name }
+      },
+      moveBankToFolder: (bankId, folderId) => {
+        const bank = banksRef.current.find((item) => item.id === bankId)
+        if (!bank) throw new Error(`没有找到题库：${bankId}`)
+        if (folderId && !foldersRef.current.some((folder) => folder.id === folderId)) {
+          throw new Error(`没有找到文件夹：${folderId}`)
+        }
+        setBanks((prev) => {
+          const next = prev.map((item) =>
+            item.id === bankId
+              ? { ...item, folderId: folderId ?? undefined, updatedAt: Date.now() }
+              : item,
+          )
+          banksRef.current = next
+          return next
+        })
+        return { bankId, bankName: bank.name, folderId: folderId ?? null }
+      },
       listQuestions: (bankId, { limit, offset }) => {
         const bank = banksRef.current.find((b) => b.id === bankId)
         if (!bank) throw new Error(`没有找到题库：${bankId}`)
@@ -304,12 +436,65 @@ export function App() {
           questions: bank.questions.slice(start, start + limit).map(agentQuestionView),
         }
       },
+      getCurrent: () => {
+        const currentView = viewRef.current
+        if (currentView.name !== 'practice') {
+          const bank =
+            currentView.name === 'bank' || currentView.name === 'import'
+              ? banksRef.current.find((b) => b.id === currentView.bankId)
+              : undefined
+          return {
+            active: false,
+            view: currentView.name,
+            ...(bank ? { bankId: bank.id, bankName: bank.name } : {}),
+          }
+        }
+        const bank = banksRef.current.find((b) => b.id === currentView.bankId)
+        if (!bank) return { active: false, view: currentView.name }
+        const saved = progressRef.current[bank.id]
+        if (saved) {
+          return { active: true, view: 'practice', ...agentProgressView(bank, saved) }
+        }
+        // 进入练习页的第一帧 progress 还没写入，先用 view.resume 兜底
+        const resume = currentView.resume
+        const fallback: PracticeProgress = {
+          bankId: bank.id,
+          mode: currentView.config.mode,
+          config: currentView.config,
+          queueIds: resume?.queueIds ?? [],
+          index: resume?.index ?? 0,
+          updatedAt: Date.now(),
+          ...(resume?.answers ? { answers: resume.answers } : {}),
+          ...(resume?.remainingSeconds !== undefined
+            ? { remainingSeconds: resume.remainingSeconds }
+            : {}),
+          ...(resume?.practice ? { practice: resume.practice } : {}),
+        }
+        return { active: true, view: 'practice', ...agentProgressView(bank, fallback) }
+      },
+      listProgress: collectAgentProgress,
+      listHistory: collectAgentHistory,
+      listRecords: (options) => ({
+        ...collectAgentHistory(options),
+        progress: collectAgentProgress().progress,
+      }),
       importQuestions: (payload) => applyAgentPayload(parseAgentImport(payload), false),
+      deleteBank: (bankId) => {
+        const bank = banksRef.current.find((b) => b.id === bankId)
+        if (!bank) throw new Error(`没有找到题库：${bankId}`)
+        const next = banksRef.current.filter((b) => b.id !== bankId)
+        banksRef.current = next
+        setBanks(next)
+        saveBanks(next)
+        clearProgress(bankId)
+        return { deleted: true, bankId, bankName: bank.name, remaining: next.length }
+      },
     })
     return dispose
   }, [])
 
   useEffect(() => {
+    foldersRef.current = folders
     saveFolders(folders)
   }, [folders])
 
@@ -318,8 +503,13 @@ export function App() {
   }, [settings])
 
   useEffect(() => {
+    progressRef.current = progress
     saveProgress(progress)
   }, [progress])
+
+  useEffect(() => {
+    viewRef.current = view
+  }, [view])
 
   const recordProgress = (
     bankId: string,
@@ -327,7 +517,11 @@ export function App() {
     mode: 'answer' | 'recite' | 'exam',
     queueIds: string[],
     index: number,
-    extra?: { answers?: Record<string, string>; remainingSeconds?: number },
+    extra?: {
+      answers?: Record<string, string>
+      remainingSeconds?: number
+      practice?: PracticeSessionState
+    },
   ) => {
     setProgress((prev) => ({
       ...prev,
@@ -342,6 +536,7 @@ export function App() {
         ...(extra?.remainingSeconds !== undefined
           ? { remainingSeconds: extra.remainingSeconds }
           : {}),
+        ...(extra?.practice ? { practice: extra.practice } : {}),
       },
     }))
   }
@@ -378,6 +573,7 @@ export function App() {
         ...(saved.mode === 'exam' && saved.remainingSeconds !== undefined
           ? { remainingSeconds: saved.remainingSeconds }
           : {}),
+        ...(saved.practice ? { practice: saved.practice } : {}),
       },
     })
   }
@@ -386,24 +582,28 @@ export function App() {
     banks: Bank[]
     folders: Folder[]
     progress: Record<string, PracticeProgress>
+    history: AnswerRecord[]
   }) => {
     setBanks(result.banks)
     setFolders(result.folders)
     setProgress(result.progress)
+    setAnswerHistory(result.history)
   }
 
-  // 导入页拖入备份 JSON：按 ID 合并题库、文件夹与练习进度
+  // 导入页拖入备份 JSON：按 ID 合并题库、文件夹与答题记录
   const restoreBackupText = (text: string) => {
     const backup = parseBackup(text)
-    const merged = mergeBackup(banks, folders, progress, backup)
+    const merged = mergeBackup(banks, folders, progress, answerHistory, backup)
     setBanks(merged.banks)
     setFolders(merged.folders)
     setProgress(merged.progress)
-    const { addedBanks, mergedBanks, addedQuestions, progressUpdated } = merged.summary
+    setAnswerHistory(merged.history)
+    const { addedBanks, mergedBanks, addedQuestions, progressUpdated, historyAdded } =
+      merged.summary
     toast(
       `备份已恢复：新增 ${addedBanks} 个题库，合并 ${mergedBanks} 个，新增 ${addedQuestions} 题${
         progressUpdated ? `，更新 ${progressUpdated} 条进度` : ''
-      }`,
+      }${historyAdded ? `，导入 ${historyAdded} 条答题记录` : ''}`,
       'ok',
     )
     setView({ name: 'banks' })
@@ -411,8 +611,14 @@ export function App() {
   }
 
   // Agent（本地接口或 JSON 文件）写入题库：合并后立即落盘
-  const applyAgentPayload = (parsed: ParsedAgentImport, navigate = true) => {
+  const applyAgentPayload = (parsed: ParsedAgentImport, navigate = true, folderId?: string) => {
     const { banks: next, summary } = applyAgentImport(banksRef.current, parsed)
+    if (folderId) {
+      const targets = new Set(summary.banks.map((item) => item.bankId))
+      for (let index = 0; index < next.length; index += 1) {
+        if (targets.has(next[index].id)) next[index] = { ...next[index], folderId, updatedAt: Date.now() }
+      }
+    }
     banksRef.current = next
     setBanks(next)
     saveBanks(next)
@@ -427,10 +633,27 @@ export function App() {
     setBanks((prev) => prev.map((b) => (b.id === next.id ? next : b)))
   }
 
-  const applyResults = (bankId: string, results: { id: string; correct: boolean }[]) => {
+  const applyResults = (
+    bankId: string,
+    results: { id: string; correct: boolean; userAnswer?: string }[],
+    mode: AnswerRecord['mode'],
+  ) => {
     setBanks((prev) =>
       prev.map((b) => (b.id === bankId ? applyResultsToBank(b, results) : b)),
     )
+    const createdAt = Date.now()
+    setAnswerHistory((prev) => [
+      ...prev,
+      ...results.map((r) => ({
+        id: uid(),
+        bankId,
+        questionId: r.id,
+        mode,
+        userAnswer: r.userAnswer ?? '',
+        correct: r.correct,
+        createdAt,
+      })),
+    ])
   }
 
   const buildQuestions = (questions: ImportedQuestion[]) =>
@@ -607,7 +830,7 @@ export function App() {
         onSaveNew={createBank}
         onAppend={appendToBank}
         onSaveBatch={createBanks}
-        onAgentImport={applyAgentPayload}
+        onAgentImport={(payload, folderId) => applyAgentPayload(payload, false, folderId)}
         onRestoreBackup={restoreBackupText}
       />
     )
@@ -617,9 +840,12 @@ export function App() {
         <ExamPage
           bank={activeBank}
           config={view.config}
+          settings={settings}
+          swipeDistance={settings.swipeDistance}
           initial={view.resume}
           onExit={() => setView({ name: 'bank', bankId: activeBank.id })}
-          onApplyResults={(results) => applyResults(activeBank.id, results)}
+          onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+          onApplyResults={(results) => applyResults(activeBank.id, results, 'exam')}
           onProgress={(queueIds, index, answers, remainingSeconds) =>
             recordProgress(activeBank.id, view.config, 'exam', queueIds, index, {
               answers,
@@ -634,14 +860,18 @@ export function App() {
         <PracticePage
           bank={activeBank}
           instantJudge={settings.instantJudge !== false}
+          autoNextOnCorrect={settings.autoNextOnCorrect === true}
+          swipeDistance={settings.swipeDistance}
+          hapticsEnabled={settings.hapticsEnabled !== false}
           config={view.config}
           initial={view.resume}
           onExit={() => setView({ name: 'bank', bankId: activeBank.id })}
-          onApplyResults={(results) => applyResults(activeBank.id, results)}
-          onProgress={(mode, queueIds, index) =>
-            recordProgress(activeBank.id, view.config, mode, queueIds, index)
+          onApplyResults={(results, mode) => applyResults(activeBank.id, results, mode)}
+          onProgress={(mode, queueIds, index, practice) =>
+            recordProgress(activeBank.id, view.config, mode, queueIds, index, { practice })
           }
           onFinish={() => clearProgress(activeBank.id)}
+          onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
         />
       )
     }
@@ -652,6 +882,7 @@ export function App() {
         banks={banks}
         folders={folders}
         progress={progress}
+        history={answerHistory}
         theme={theme}
         resolvedTheme={resolvedTheme}
         onSave={setSettings}
@@ -662,7 +893,7 @@ export function App() {
     )
   } else if (view.name === 'sync') {
     page = (
-      <SyncPage banks={banks} onBack={() => setView({ name: 'settings' })} />
+      <SyncPage banks={banks} folders={folders} onBack={() => setView({ name: 'settings' })} />
     )
   } else if (view.name === 'about') {
     page = (
@@ -696,6 +927,7 @@ export function App() {
       banks={banks}
       folders={folders}
       progress={progress}
+      history={answerHistory}
       onApply={applyMergedData}
     >
       <div

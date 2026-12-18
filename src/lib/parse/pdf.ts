@@ -15,13 +15,36 @@ interface TextItemLike {
   transform?: number[]
 }
 
-export async function extractPdfText(data: ArrayBuffer): Promise<string> {
+export interface PdfExtractResult {
+  text: string
+  /** 页面绘制指令里是否出现图片（图片型 / 图文混合型 PDF） */
+  hasImages: boolean
+}
+
+export async function analyzePdf(data: ArrayBuffer): Promise<PdfExtractResult> {
   ensureWorker()
   const doc = await pdfjs.getDocument({ data: new Uint8Array(data) }).promise
   const pages: string[] = []
+  let hasImages = false
   try {
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i)
+      if (!hasImages) {
+        try {
+          const operatorList = await page.getOperatorList()
+          const imageOps = [
+            pdfjs.OPS.paintImageXObject,
+            pdfjs.OPS.paintInlineImageXObject,
+            pdfjs.OPS.paintImageMaskXObject,
+            pdfjs.OPS.paintImageXObjectRepeat,
+            pdfjs.OPS.paintImageMaskXObjectRepeat,
+            pdfjs.OPS.paintSolidColorImageMask,
+          ]
+          if (operatorList.fnArray.some((fn: number) => imageOps.includes(fn))) hasImages = true
+        } catch {
+          // 读取绘制指令失败时不影响文字提取
+        }
+      }
       const content = await page.getTextContent()
       const items = content.items as TextItemLike[]
       const lines: { y: number; parts: { x: number; str: string }[] }[] = []
@@ -53,5 +76,9 @@ export async function extractPdfText(data: ArrayBuffer): Promise<string> {
   } finally {
     await doc.destroy()
   }
-  return pages.join('\n')
+  return { text: pages.join('\n'), hasImages }
+}
+
+export async function extractPdfText(data: ArrayBuffer): Promise<string> {
+  return (await analyzePdf(data)).text
 }

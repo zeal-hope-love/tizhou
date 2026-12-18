@@ -1,15 +1,20 @@
-import type { AppSettings, Bank, Folder, PracticeProgress, Question } from './types'
+import type { AnswerRecord, AppSettings, Bank, Folder, PracticeProgress, Question } from './types'
 import { createDemoBank } from './data/demo'
 
 const BANKS_KEY = 'tizhou.banks.v1'
 const SETTINGS_KEY = 'tizhou.settings.v1'
 const PROGRESS_KEY = 'tizhou.progress.v1'
 const FOLDERS_KEY = 'tizhou.folders.v1'
+const HISTORY_KEY = 'tizhou.history.v1'
 
 export const DEFAULT_SETTINGS: AppSettings = {
   agentEnabled: true,
   instantJudge: true,
+  autoNextOnCorrect: false,
+  swipeDistance: 'short',
+  hapticsEnabled: true,
   syncEnabled: false,
+  focusMode: false,
 }
 
 export function normalizeQuestion(raw: Partial<Question>): Question {
@@ -76,7 +81,14 @@ export function loadSettings(): AppSettings {
     return {
       agentEnabled: parsed.agentEnabled !== false,
       instantJudge: parsed.instantJudge !== false,
+      autoNextOnCorrect: parsed.autoNextOnCorrect === true,
+      swipeDistance:
+        parsed.swipeDistance === 'medium' || parsed.swipeDistance === 'long'
+          ? parsed.swipeDistance
+          : 'short',
+      hapticsEnabled: parsed.hapticsEnabled !== false,
       syncEnabled: parsed.syncEnabled === true,
+      focusMode: parsed.focusMode === true,
     }
   } catch {
     return { ...DEFAULT_SETTINGS }
@@ -137,9 +149,48 @@ export function saveFolders(folders: Folder[]): void {
   }
 }
 
+export function loadHistory(): AnswerRecord[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as AnswerRecord[]
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter(
+        (r) =>
+          Boolean(r) &&
+          typeof r.id === 'string' &&
+          typeof r.bankId === 'string' &&
+          typeof r.questionId === 'string' &&
+          typeof r.correct === 'boolean' &&
+          typeof r.createdAt === 'number',
+      )
+      .map((r) => ({
+        id: r.id,
+        bankId: r.bankId,
+        questionId: r.questionId,
+        mode: r.mode === 'recite' || r.mode === 'exam' ? r.mode : 'answer',
+        userAnswer: typeof r.userAnswer === 'string' ? r.userAnswer : '',
+        correct: r.correct,
+        createdAt: r.createdAt,
+      }))
+  } catch {
+    return []
+  }
+}
+
+export function saveHistory(history: AnswerRecord[]): void {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(history))
+  } catch {
+    // ignore
+  }
+}
+
 export function clearAllData(): void {
   localStorage.removeItem(BANKS_KEY)
   localStorage.removeItem(SETTINGS_KEY)
   localStorage.removeItem(PROGRESS_KEY)
   localStorage.removeItem(FOLDERS_KEY)
+  localStorage.removeItem(HISTORY_KEY)
 }

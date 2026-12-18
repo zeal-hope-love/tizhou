@@ -22,6 +22,10 @@
               : 'light'
         }
         document.documentElement.dataset.theme = savedTheme
+        var savedSettings = JSON.parse(localStorage.getItem('tizhou.settings.v1') || '{}')
+        if (savedSettings && savedSettings.focusMode === true) {
+          document.documentElement.dataset.focus = '1'
+        }
       } catch (e) {}
     </script>
     <title>题舟 · 本地题库复习助手</title>

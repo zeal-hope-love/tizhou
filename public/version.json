@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
-  "publishedAt": "2026-12-15",
-  "notes": "1.0.0：新增 Agent 接口，可一键复制引导语交给自己的 AI 读写题库；局域网同步支持连接二维码、配对与传输进度提示，桌面与鸿蒙可互传题库；外观新增跟随系统；备份与 Agent 统一为 banks JSON 格式。",
+  "version": "1.2.0",
+  "publishedAt": "2026-12-18",
+  "notes": "1.2.0：修复局域网同步跨设备直连（网页/桌面/鸿蒙全通），附近设备统一走 HTTP 配对；新增局域网同步 10 分钟未连接自动关闭；Agent 接口新增文件夹（分类）管理；本地/局域网导入可选择目标文件夹。",
   "downloadUrl": "https://github.com/zeal-hope-love/tizhou/releases/latest"
 }

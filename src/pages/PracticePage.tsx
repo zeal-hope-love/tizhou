@@ -1,4 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type TouchEvent } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type TransitionEvent as ReactTransitionEvent,
+} from 'react'
 import {
   ArrowLeft,
   BookOpen,
@@ -10,21 +20,51 @@ import {
   PenLine,
   X,
 } from 'lucide-react'
-import type { Bank, PracticeConfig, QOption, Question } from '../types'
+import type {
+  AppSettings,
+  Bank,
+  PracticeConfig,
+  PracticeSessionState,
+  QOption,
+  Question,
+  QuestionPhase,
+  QuestionRun,
+  SwipeDistance,
+} from '../types'
 import { answerDisplay, gradeAnswer, isObjective, shuffle } from '../lib/utils'
 import { tapFeedback } from '../lib/haptics'
+import { swipeThresholdPx } from '../lib/swipe'
+import { useSessionSeconds, useStudyTimer } from '../lib/study'
 import { TypeBadge, AIBadge, Progress, EmptyState } from '../components/ui'
+import { QuestionOverviewSheet } from '../components/QuestionOverviewSheet'
+import { PracticeInfoSheet } from '../components/PracticeInfoSheet'
 
 interface Props {
   bank: Bank
   /** 单选/判断题选中后是否立即判分 */
   instantJudge: boolean
+  /** 答题练习中答对后是否自动进入下一题 */
+  autoNextOnCorrect: boolean
+  /** 左右滑动切题的距离档位 */
+  swipeDistance: SwipeDistance
+  /** 答题反馈震动是否开启 */
+  hapticsEnabled: boolean
   config: PracticeConfig
-  initial?: { queueIds: string[]; index: number }
+  initial?: { queueIds: string[]; index: number; practice?: PracticeSessionState }
   onExit: () => void
-  onApplyResults: (results: { id: string; correct: boolean }[]) => void
-  onProgress?: (mode: 'answer' | 'recite', queueIds: string[], index: number) => void
+  onApplyResults: (
+    results: { id: string; correct: boolean; userAnswer?: string }[],
+    mode: 'answer' | 'recite',
+  ) => void
+  onProgress?: (
+    mode: 'answer' | 'recite',
+    queueIds: string[],
+    index: number,
+    state: PracticeSessionState,
+  ) => void
   onFinish?: () => void
+  /** 在练习概览弹窗里修改答题偏好：写入全局设置并即时生效 */
+  onUpdateSettings: (patch: Partial<AppSettings>) => void
 }
 
 interface DisplayOption {
@@ -41,13 +81,209 @@ function buildPool(bank: Bank, config: PracticeConfig): Question[] {
   return pool
 }
 
-function buildDisplayOptions(options: QOption[], shuffleOptions: boolean): DisplayOption[] {
-  const ordered = shuffleOptions ? shuffle(options) : options
+function buildDisplayOptions(
+  options: QOption[],
+  shuffleOptions: boolean,
+  savedOrder?: string[],
+): DisplayOption[] {
+  let ordered = options
+  if (savedOrder?.length) {
+    // 继续练习时沿用上次的选项顺序，已选答案才能和选项一一对应
+    const byKey = new Map(options.map((o) => [o.key, o]))
+    const restored = savedOrder
+      .map((key) => byKey.get(key))
+      .filter((o): o is QOption => Boolean(o))
+    const used = new Set(restored.map((o) => o.key))
+    ordered = [...restored, ...options.filter((o) => !used.has(o.key))]
+  } else if (shuffleOptions) {
+    ordered = shuffle(options)
+  }
   return ordered.map((o, i) => ({
     key: String.fromCharCode(65 + i),
     text: o.text,
     originalKey: o.key,
   }))
+}
+
+const SLIDE_GAP = 12
+const SLIDE_DURATION = 320
+const REVERT_DURATION = 260
+const AXIS_LOCK = 10
+/** 答对后停留多久再自动进入下一题（毫秒） */
+const AUTO_NEXT_DELAY = 800
+
+type SlidingDirection = 'next' | 'prev'
+type MotionKind = 'snap' | 'revert'
+type PendingMotion =
+  | { type: 'step'; target: number }
+  | { type: 'finish' }
+  | { type: 'revert'; baseHeight: number }
+
+interface DragState {
+  pointerId: number | null
+  startX: number
+  startY: number
+  mode: 'idle' | 'pending' | 'horizontal' | 'vertical'
+  baseHeight: number
+}
+
+const EMPTY_RUN: QuestionRun = {
+  selected: '',
+  multiSel: [],
+  input: '',
+  phase: 'answering',
+  answered: false,
+  correctFlag: false,
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+/** 越界时给手指一个逐渐变紧的阻力，而不是硬停住。 */
+function rubberBand(dx: number, limit: number): number {
+  if (!dx) return 0
+  const sign = dx < 0 ? -1 : 1
+  const x = Math.abs(dx)
+  return sign * limit * (1 - 1 / (1 + (x * 0.55) / limit))
+}
+
+function questionAnswerText(q: Question, options: DisplayOption[]): string {
+  if (q.type === 'single' || q.type === 'multiple') {
+    const letters = options
+      .filter((o) => q.answer.includes(o.originalKey))
+      .map((o) => o.key)
+      .join('')
+    return answerDisplay({
+      type: q.type,
+      options: options.map((o) => ({ key: o.key, text: o.text })),
+      answer: letters || q.answer,
+    })
+  }
+  return answerDisplay(q)
+}
+
+/** 相邻题目的静态预览卡：拖动时紧接着当前题出现，不抢当前题的操作状态。 */
+function QuestionPreviewCard({
+  question: q,
+  options,
+  recite,
+  hideAnswer,
+  instantJudge,
+}: {
+  question: Question
+  options: DisplayOption[]
+  recite: boolean
+  hideAnswer: boolean
+  instantJudge: boolean
+}) {
+  const answerShown = recite && !hideAnswer
+  const correctText = questionAnswerText(q, options)
+  const isRight = (opt: DisplayOption) => q.answer.includes(opt.originalKey)
+
+  if (recite) {
+    return (
+      <div className="card question-card question-preview">
+        <div className="question-meta">
+          <TypeBadge type={q.type} />
+          {q.aiGenerated && q.answer && <AIBadge />}
+          <span className="link-btn ml-auto">
+            {answerShown ? (
+              <>
+                <EyeOff size={14} /> 隐藏答案
+              </>
+            ) : (
+              <>
+                <Eye size={14} /> 显示答案
+              </>
+            )}
+          </span>
+        </div>
+        <p className="question-stem">{q.stem}</p>
+        {options.length > 0 && (
+          <ul className="option-list">
+            {options.map((o) => (
+              <li key={o.key} className={answerShown && isRight(o) ? 'option-line right' : 'option-line'}>
+                <span className="option-key">{o.key}</span>
+                <span>{o.text}</span>
+                {answerShown && isRight(o) && <Check size={16} />}
+              </li>
+            ))}
+          </ul>
+        )}
+        {answerShown ? (
+          <div className="answer-block">
+            <span className="label">答案</span>
+            <p>{q.answer ? correctText : '暂无答案'}</p>
+            {q.explanation && (
+              <div className="explanation">
+                <span className="label">解析</span>
+                <p>{q.explanation}</p>
+              </div>
+            )}
+            {q.tip && (
+              <div className="explanation">
+                <span className="label">记忆技巧</span>
+                <p>{q.tip}</p>
+              </div>
+            )}
+            {q.aiGenerated && (
+              <p className="ai-hint">本题由 AI 整理，仅供参考，请自行核对。</p>
+            )}
+          </div>
+        ) : (
+          <div className="answer-hidden">答案已隐藏，试着回忆一下</div>
+        )}
+      </div>
+    )
+  }
+
+  const showHint =
+    q.type === 'multiple' ||
+    ((q.type === 'single' || q.type === 'judge') && instantJudge)
+  const showSubmit = !instantJudge || (q.type !== 'single' && q.type !== 'judge')
+
+  return (
+    <div className="card question-card question-preview">
+      <div className="question-meta">
+        <TypeBadge type={q.type} />
+        {q.aiGenerated && q.answer && <AIBadge />}
+        <span className="muted ml-auto">已练 {q.seenCount} 次</span>
+      </div>
+      <p className="question-stem">{q.stem}</p>
+      {q.type === 'single' || q.type === 'multiple' ? (
+        <div className="option-stack">
+          {options.map((o) => (
+            <div key={o.key} className="option-btn">
+              <span className="option-key">{o.key}</span>
+              <span className="option-text">{o.text}</span>
+            </div>
+          ))}
+        </div>
+      ) : q.type === 'judge' ? (
+        <div className="judge-row">
+          {['对', '错'].map((v) => (
+            <div key={v} className="judge-btn">
+              {v}
+            </div>
+          ))}
+        </div>
+      ) : q.type === 'fill' ? (
+        <input className="answer-input" placeholder="填写答案" readOnly tabIndex={-1} />
+      ) : (
+        <textarea className="answer-input" rows={4} placeholder="写下你的答案" readOnly tabIndex={-1} />
+      )}
+      {showHint && (
+        <p className="muted small">
+          {q.type === 'multiple' ? '多选题，选择全部正确选项后提交' : '选择后立即显示答案'}
+        </p>
+      )}
+      <div className="practice-actions">
+        <span className="btn btn-ghost">不会，看答案</span>
+        {showSubmit && <span className="btn btn-primary">提交答案</span>}
+      </div>
+    </div>
+  )
 }
 
 export function PracticePage(props: Props) {
@@ -58,6 +294,9 @@ export function PracticePage(props: Props) {
 function PracticeSession({
   bank,
   instantJudge,
+  autoNextOnCorrect,
+  swipeDistance,
+  hapticsEnabled,
   config,
   initial,
   onExit,
@@ -65,67 +304,213 @@ function PracticeSession({
   onProgress,
   onFinish,
   onRestart,
+  onUpdateSettings,
 }: Props & { onRestart: () => void }) {
-  const [queue] = useState<Question[]>(() => {
+  useStudyTimer()
+  // 本次练习已进行的时长：仅页面可见时累计
+  const sessionSeconds = useSessionSeconds()
+
+  const feedback = () => {
+    if (hapticsEnabled) tapFeedback()
+  }
+
+  const [queueIds] = useState<string[]>(() => {
     if (initial?.queueIds.length) {
-      const map = new Map(bank.questions.map((q) => [q.id, q]))
-      const restored = initial.queueIds
-        .map((id) => map.get(id))
-        .filter((q): q is Question => Boolean(q))
+      const existing = new Set(bank.questions.map((q) => q.id))
+      const restored = initial.queueIds.filter((id) => existing.has(id))
       if (restored.length) return restored
     }
-    return buildPool(bank, config)
+    return buildPool(bank, config).map((q) => q.id)
   })
+  // 题目对象始终从最新题库读取：作答后 seenCount 等统计立即反映到卡片上
+  const queue = useMemo(() => {
+    const map = new Map(bank.questions.map((q) => [q.id, q]))
+    return queueIds
+      .map((id) => map.get(id))
+      .filter((q): q is Question => Boolean(q))
+  }, [bank.questions, queueIds])
   const [viewMode, setViewMode] = useState<'answer' | 'recite'>(
     config.mode === 'recite' ? 'recite' : 'answer',
   )
   const recite = viewMode === 'recite'
 
+  const [optionOrders] = useState<Record<string, string[]>>(() => {
+    const saved = initial?.practice?.optionOrders
+    const orders: Record<string, string[]> = {}
+    for (const q of queue) {
+      orders[q.id] = buildDisplayOptions(q.options, config.shuffleOptions, saved?.[q.id]).map(
+        (o) => o.originalKey,
+      )
+    }
+    return orders
+  })
   const optionMap = useMemo(
     () =>
       new Map(
         queue.map((q) => [
           q.id,
-          buildDisplayOptions(q.options, config.shuffleOptions),
+          buildDisplayOptions(q.options, config.shuffleOptions, optionOrders[q.id]),
         ]),
       ),
-    [queue, config.shuffleOptions],
+    [queue, optionOrders, config.shuffleOptions],
   )
 
   const [index, setIndex] = useState(() => {
     if (!initial) return 0
     return Math.min(Math.max(0, initial.index), Math.max(0, queue.length - 1))
   })
-  const [selected, setSelected] = useState('')
-  const [multiSel, setMultiSel] = useState<string[]>([])
-  const [input, setInput] = useState('')
-  const [phase, setPhase] = useState<'answering' | 'selfgrade' | 'revealed'>('answering')
-  const [answered, setAnswered] = useState(false)
-  const [correctFlag, setCorrectFlag] = useState(false)
-  const [stats, setStats] = useState({ done: 0, correct: 0 })
+  const [runs, setRuns] = useState<Record<string, QuestionRun>>(() => ({
+    ...(initial?.practice?.runs ?? {}),
+  }))
+  const [visited, setVisited] = useState<Record<string, true>>(() => ({
+    ...(initial?.practice?.visited ?? {}),
+  }))
+  const [stats, setStats] = useState(() => ({
+    ...(initial?.practice?.stats ?? { done: 0, correct: 0 }),
+  }))
+  const [overviewOpen, setOverviewOpen] = useState(false)
+  const [infoOpen, setInfoOpen] = useState(false)
+  const [outcomes, setOutcomes] = useState<Record<string, boolean>>(() => ({
+    ...(initial?.practice?.outcomes ?? {}),
+  }))
   const [finished, setFinished] = useState(false)
-  const [hideAnswer, setHideAnswer] = useState(false)
-  // 切题动画方向：留出时为 next/prev，新卡片入场同样按方向滑入
-  const [slideDir, setSlideDir] = useState<'next' | 'prev' | null>(null)
-  const [enterDir, setEnterDir] = useState<'next' | 'prev'>('next')
-  const slideTimer = useRef<number | null>(null)
+  const [hideAnswer, setHideAnswer] = useState(() => initial?.practice?.hideAnswer === true)
+  const [autoNextPending, setAutoNextPending] = useState(false)
+  // 切题是一条可拖动的横向卡片轨道：dragX 跟手，index 在动画落位后才更新
+  const [dragX, setDragX] = useState(0)
+  const [dragging, setDragging] = useState(false)
+  const [transitioning, setTransitioning] = useState<MotionKind | null>(null)
+  const [jumpDir, setJumpDir] = useState<SlidingDirection | null>(null)
+  const [deckWidth, setDeckWidth] = useState(0)
+  const [deckHeight, setDeckHeight] = useState<number | null>(null)
+  const dragRef = useRef<DragState>({
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    mode: 'idle',
+    baseHeight: 0,
+  })
+  const pendingRef = useRef<PendingMotion | null>(null)
+  const finishTimer = useRef<number | null>(null)
+  const autoNextTimer = useRef<number | null>(null)
+  const suppressClick = useRef(false)
+  const deckRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const slideStep = deckWidth + SLIDE_GAP
+  const onProgressRef = useRef(onProgress)
+  onProgressRef.current = onProgress
+  const progressSnapshot = useRef({
+    viewMode,
+    index,
+    finished,
+    state: { runs, visited, outcomes, stats, hideAnswer, optionOrders } as PracticeSessionState,
+  })
+  progressSnapshot.current = {
+    viewMode,
+    index,
+    finished,
+    state: { runs, visited, outcomes, stats, hideAnswer, optionOrders },
+  }
 
   const current = queue[index]
 
+  const flushProgress = () => {
+    const snap = progressSnapshot.current
+    if (snap.finished || !queueIds.length) return
+    onProgressRef.current?.(snap.viewMode, queueIds, snap.index, snap.state)
+  }
+
+  const exitPractice = () => {
+    flushProgress()
+    onExit()
+  }
+
+  const clearAutoNext = () => {
+    if (autoNextTimer.current !== null) {
+      window.clearTimeout(autoNextTimer.current)
+      autoNextTimer.current = null
+    }
+    setAutoNextPending(false)
+  }
+
   useEffect(() => {
     return () => {
-      if (slideTimer.current !== null) window.clearTimeout(slideTimer.current)
+      if (finishTimer.current !== null) window.clearTimeout(finishTimer.current)
+      if (autoNextTimer.current !== null) window.clearTimeout(autoNextTimer.current)
     }
   }, [])
 
+  // 换题、切换模式或结束练习时，取消尚未触发的自动下一题
   useEffect(() => {
-    if (!queue.length || finished) return
-    onProgress?.(
-      viewMode,
-      queue.map((q) => q.id),
-      index,
+    clearAutoNext()
+  }, [index, viewMode, finished])
+
+  useEffect(() => {
+    if (overviewOpen || infoOpen) clearAutoNext()
+  }, [overviewOpen, infoOpen])
+
+  useLayoutEffect(() => {
+    const el = deckRef.current
+    if (!el) return
+    const sync = () => setDeckWidth(el.clientWidth)
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [viewMode, finished, queue.length])
+
+  // 轨道高度跟着当前题的实际高度走，避免相邻题比当前题高时把下方按钮顶开
+  useLayoutEffect(() => {
+    const card = deckRef.current?.querySelector<HTMLElement>(
+      `[data-slide-index="${index}"] .question-card`,
     )
-  }, [index, viewMode, finished, queue])
+    if (!card) return
+    const apply = () => {
+      if (dragRef.current.mode === 'horizontal' || pendingRef.current) return
+      const height = card.getBoundingClientRect().height
+      setDeckHeight((prev) => (prev !== null && Math.abs(prev - height) < 0.5 ? prev : height))
+    }
+    apply()
+    const observer = new ResizeObserver(apply)
+    observer.observe(card)
+    return () => observer.disconnect()
+  }, [index, viewMode, queue.length, finished])
+
+  useEffect(() => {
+    if (!jumpDir) return
+    const timer = window.setTimeout(() => setJumpDir(null), 280)
+    return () => window.clearTimeout(timer)
+  }, [jumpDir])
+
+  // 每次作答、输入、切题或切换视图后立即保存练习现场；退出后再点“继续上次”即可完整恢复
+  useEffect(() => {
+    if (!queueIds.length || finished) return
+    onProgressRef.current?.(viewMode, queueIds, index, {
+      runs,
+      visited,
+      outcomes,
+      stats,
+      hideAnswer,
+      optionOrders,
+    })
+  }, [
+    viewMode,
+    queueIds,
+    index,
+    runs,
+    visited,
+    outcomes,
+    stats,
+    hideAnswer,
+    optionOrders,
+    finished,
+  ])
+
+  useEffect(() => {
+    const id = queue[index]?.id
+    if (!id) return
+    setVisited((prev) => (prev[id] ? prev : { ...prev, [id]: true }))
+  }, [index, queue])
 
   useEffect(() => {
     window.scrollTo(0, 0)
@@ -154,97 +539,379 @@ function PracticeSession({
   }
 
   const currentOptions = optionMap.get(current.id) ?? []
-  const cardSlideClass = slideDir
-    ? `q-slide-leave-${slideDir}`
-    : `q-slide-enter-${enterDir}`
   const isCorrectOption = (opt: DisplayOption) => current.answer.includes(opt.originalKey)
+  const currentRun = runs[current.id] ?? EMPTY_RUN
+  const { selected, multiSel, input, phase, answered, correctFlag } = currentRun
 
-  const resetInteraction = () => {
-    setSelected('')
-    setMultiSel([])
-    setInput('')
-    setPhase('answering')
-    setAnswered(false)
-    setCorrectFlag(false)
-  }
-
-  const switchView = (next: 'answer' | 'recite') => {
-    if (next === viewMode) return
-    setViewMode(next)
-    if (next === 'recite') {
-      setHideAnswer(false)
-    } else {
-      resetInteraction()
-    }
-  }
-
-  const slideOut = (dir: 'next' | 'prev', after: () => void) => {
-    tapFeedback()
-    setSlideDir(dir)
-    slideTimer.current = window.setTimeout(() => {
-      slideTimer.current = null
-      setSlideDir(null)
-      setEnterDir(dir)
-      after()
-    }, 150)
-  }
-
-  const switchQuestion = (dir: 'next' | 'prev') => {
-    if (slideDir || finished) return
-    if (dir === 'prev' && index === 0) return
-    if (dir === 'next' && index + 1 >= queue.length) return
-    slideOut(dir, () => {
-      setIndex(index + (dir === 'next' ? 1 : -1))
-      resetInteraction()
+  const patchCurrentRun = (patch: (run: QuestionRun) => QuestionRun) => {
+    setRuns((prev) => {
+      const previous = prev[current.id] ?? EMPTY_RUN
+      const next = patch(previous)
+      if (next === previous) return prev
+      return { ...prev, [current.id]: next }
     })
   }
 
+  const setSelected = (value: string) =>
+    patchCurrentRun((run) => (run.selected === value ? run : { ...run, selected: value }))
+
+  const setMultiSel = (value: string[] | ((prev: string[]) => string[])) =>
+    patchCurrentRun((run) => {
+      const next = typeof value === 'function' ? value(run.multiSel) : value
+      return next === run.multiSel ? run : { ...run, multiSel: next }
+    })
+
+  const setInput = (value: string) =>
+    patchCurrentRun((run) => (run.input === value ? run : { ...run, input: value }))
+
+  const setPhase = (value: QuestionPhase) =>
+    patchCurrentRun((run) => (run.phase === value ? run : { ...run, phase: value }))
+
+  const setAnswered = (value: boolean) =>
+    patchCurrentRun((run) => (run.answered === value ? run : { ...run, answered: value }))
+
+  const setCorrectFlag = (value: boolean) =>
+    patchCurrentRun((run) => (run.correctFlag === value ? run : { ...run, correctFlag: value }))
+
+  const switchView = (next: 'answer' | 'recite') => {
+    if (next === viewMode || transitioning || dragging) return
+    clearAutoNext()
+    setViewMode(next)
+    if (next === 'recite') setHideAnswer(false)
+  }
+
+  const cardHeightAt = (target: number): number | null => {
+    const card = deckRef.current?.querySelector<HTMLElement>(
+      `[data-slide-index="${target}"] .question-card`,
+    )
+    return card ? card.getBoundingClientRect().height : null
+  }
+
+  const clearFinishTimer = () => {
+    if (finishTimer.current !== null) {
+      window.clearTimeout(finishTimer.current)
+      finishTimer.current = null
+    }
+  }
+
+  const finishMotion = () => {
+    const pending = pendingRef.current
+    if (!pending) return
+    pendingRef.current = null
+    clearFinishTimer()
+    if (pending.type === 'step') {
+      setIndex(pending.target)
+      setDragX(0)
+    } else if (pending.type === 'finish') {
+      setDragX(0)
+      setFinished(true)
+      onFinish?.()
+    } else {
+      setDeckHeight(pending.baseHeight)
+      setDragX(0)
+    }
+    setTransitioning(null)
+  }
+
+  const prefersReducedMotion = () => {
+    try {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    } catch {
+      return false
+    }
+  }
+
+  const scheduleFinish = (kind: MotionKind) => {
+    clearFinishTimer()
+    if (prefersReducedMotion()) {
+      finishTimer.current = window.setTimeout(finishMotion, 0)
+      return
+    }
+    finishTimer.current = window.setTimeout(
+      finishMotion,
+      kind === 'revert' ? REVERT_DURATION + 80 : SLIDE_DURATION + 80,
+    )
+  }
+
+  /** 把轨道滑到相邻的 target，落位后再切换当前题。 */
+  const startStep = (target: number) => {
+    if (transitioning || pendingRef.current || dragRef.current.mode === 'horizontal') return false
+    if (target < 0 || target >= queue.length || target === index) return false
+    if (!slideStep) return false
+    feedback()
+    const targetHeight = cardHeightAt(target)
+    pendingRef.current = { type: 'step', target }
+    setDragging(false)
+    setTransitioning('snap')
+    if (targetHeight !== null) setDeckHeight(targetHeight)
+    setDragX(-(target - index) * slideStep)
+    scheduleFinish('snap')
+    return true
+  }
+
+  const switchQuestion = (dir: SlidingDirection) => {
+    if (transitioning || pendingRef.current || dragRef.current.mode === 'horizontal') return
+    if (dir === 'prev' && index === 0) return
+    if (dir === 'next' && index + 1 >= queue.length) return
+    startStep(index + (dir === 'next' ? 1 : -1))
+  }
+
+  const jumpTo = (target: number) => {
+    clearAutoNext()
+    setOverviewOpen(false)
+    if (target === index || transitioning || pendingRef.current) return
+    if (dragRef.current.mode === 'horizontal') return
+    if (Math.abs(target - index) === 1) {
+      startStep(target)
+      return
+    }
+    feedback()
+    setJumpDir(target > index ? 'next' : 'prev')
+    setIndex(target)
+    setDragX(0)
+  }
+
   const goNext = () => {
-    if (slideDir) return
+    if (transitioning || pendingRef.current || dragRef.current.mode === 'horizontal') return
     if (index + 1 >= queue.length) {
-      slideOut('next', () => {
+      if (!slideStep) {
         setFinished(true)
         onFinish?.()
-      })
+        return
+      }
+      feedback()
+      pendingRef.current = { type: 'finish' }
+      setDragging(false)
+      setTransitioning('snap')
+      setDragX(-slideStep)
+      scheduleFinish('snap')
       return
     }
     switchQuestion('next')
   }
 
-  const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const resetDrag = () => {
+    dragRef.current = { pointerId: null, startX: 0, startY: 0, mode: 'idle', baseHeight: 0 }
+  }
 
-  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+  const revertDrag = (baseHeight: number) => {
+    pendingRef.current = { type: 'revert', baseHeight }
+    setDragging(false)
+    setTransitioning('revert')
+    setDeckHeight(baseHeight)
+    setDragX(0)
+    scheduleFinish('revert')
+  }
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    clearAutoNext()
+    if (transitioning || pendingRef.current || finished || overviewOpen || infoOpen) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (dragRef.current.pointerId !== null) return
     const target = e.target as HTMLElement
-    if (target.closest('input, textarea, select')) {
-      touchStart.current = null
-      return
+    if (target.closest('input, textarea, select, [contenteditable="true"], [data-no-swipe]')) return
+    // 选项、判断题按钮和卡片里的操作按钮都可以起手滑动；页面其它按钮保留点击。
+    const control = target.closest('button, a, [role="button"], label')
+    if (control && !control.closest('.question-deck')) return
+    suppressClick.current = false
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      mode: 'pending',
+      baseHeight: deckRef.current?.getBoundingClientRect().height ?? deckHeight ?? 0,
     }
-    const t = e.touches[0]
-    touchStart.current = { x: t.clientX, y: t.clientY }
   }
 
-  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
-    const start = touchStart.current
-    touchStart.current = null
-    if (!start) return
-    const t = e.changedTouches[0]
-    const dx = t.clientX - start.x
-    const dy = t.clientY - start.y
-    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.4) return
-    switchQuestion(dx < 0 ? 'next' : 'prev')
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (drag.pointerId !== e.pointerId) return
+    if (drag.mode === 'idle' || drag.mode === 'vertical') return
+    const dx = e.clientX - drag.startX
+    const dy = e.clientY - drag.startY
+    if (drag.mode === 'pending') {
+      const absX = Math.abs(dx)
+      const absY = Math.abs(dy)
+      if (absX < AXIS_LOCK && absY < AXIS_LOCK) return
+      // 先等一个明确方向：手指刚落下时的小幅抖动不算竖向滚动，仍可改判为横滑。
+      if (absY > absX * 1.25) {
+        drag.mode = 'vertical'
+        return
+      }
+      if (absX < absY * 1.25) return
+      drag.mode = 'horizontal'
+      setDragging(true)
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId)
+      } catch {
+        // 某些 WebView 不支持 pointer capture，事件冒泡仍然能工作
+      }
+    }
+    e.preventDefault()
+    const canNext = index + 1 < queue.length
+    const canPrev = index > 0
+    const next =
+      dx < 0 && !canNext
+        ? rubberBand(dx, slideStep * 0.22)
+        : dx > 0 && !canPrev
+          ? rubberBand(dx, slideStep * 0.22)
+          : clamp(dx, -slideStep, slideStep)
+    setDragX(next)
+
+    const targetIndex = next < 0 ? index + 1 : index - 1
+    const allowed = next < 0 ? canNext : next > 0 ? canPrev : false
+    const targetHeight = allowed ? cardHeightAt(targetIndex) : null
+    if (targetHeight !== null) {
+      const progress = clamp(Math.abs(next) / slideStep, 0, 1)
+      setDeckHeight(drag.baseHeight + (targetHeight - drag.baseHeight) * progress)
+    } else {
+      setDeckHeight(drag.baseHeight)
+    }
   }
 
-  const handleTouchCancel = () => {
-    touchStart.current = null
+  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (drag.pointerId !== e.pointerId) return
+    resetDrag()
+    if (drag.mode !== 'horizontal') return
+    suppressClick.current = true
+    window.setTimeout(() => {
+      suppressClick.current = false
+    }, 320)
+    const dx = e.clientX - drag.startX
+    const threshold = swipeThresholdPx(swipeDistance)
+    const canNext = index + 1 < queue.length
+    const canPrev = index > 0
+    const commitNext = dx <= -threshold && canNext
+    const commitPrev = dx >= threshold && canPrev
+    if (commitNext || commitPrev) {
+      startStep(index + (commitNext ? 1 : -1))
+    } else {
+      revertDrag(drag.baseHeight)
+    }
   }
 
-  const record = (correct: boolean) => {
+  const handlePointerCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (drag.pointerId !== e.pointerId) return
+    resetDrag()
+    if (drag.mode === 'horizontal') {
+      suppressClick.current = true
+      window.setTimeout(() => {
+        suppressClick.current = false
+      }, 320)
+      revertDrag(drag.baseHeight)
+    }
+  }
+
+  const handleClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!suppressClick.current) return
+    suppressClick.current = false
+    e.preventDefault()
+    e.stopPropagation()
+  }
+
+  const handleTrackTransitionEnd = (e: ReactTransitionEvent<HTMLDivElement>) => {
+    if (e.target !== trackRef.current || e.propertyName !== 'transform') return
+    finishMotion()
+  }
+
+  const renderDeck = (currentCard: ReactNode) => {
+    const maxStart = Math.max(0, queue.length - 3)
+    const visibleStart = Math.min(Math.max(0, index - 1), maxStart)
+    const visibleCount = Math.min(3, queue.length - visibleStart)
+    const slot = index - visibleStart
+    const trackX = -slot * slideStep + dragX
+    const deckClass = [
+      'question-deck',
+      dragging ? 'is-dragging' : '',
+      transitioning === 'snap' ? 'is-snapping' : '',
+      transitioning === 'revert' ? 'is-reverting' : '',
+      jumpDir ? `q-jump-${jumpDir}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+
+    return (
+      <div
+        ref={deckRef}
+        className={deckClass}
+        style={{ height: deckHeight ?? undefined }}
+        onAnimationEnd={(event) => {
+          if (event.target === event.currentTarget) setJumpDir(null)
+        }}
+      >
+        <div
+          ref={trackRef}
+          className="question-deck-track"
+          style={{ gap: SLIDE_GAP, transform: `translate3d(${trackX}px, 0, 0)` }}
+          onTransitionEnd={handleTrackTransitionEnd}
+        >
+          {Array.from({ length: visibleCount }, (_, offset) => {
+            const i = visibleStart + offset
+            const q = queue[i]
+            return (
+              <div
+                key={q.id}
+                className="question-slide"
+                data-slide-index={i}
+                data-active={i === index || undefined}
+                aria-hidden={i !== index || undefined}
+              >
+                {i === index ? (
+                  currentCard
+                ) : (
+                  <QuestionPreviewCard
+                    question={q}
+                    options={optionMap.get(q.id) ?? []}
+                    recite={recite}
+                    hideAnswer={hideAnswer}
+                    instantJudge={instantJudge}
+                  />
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  const practicePageClass = `page practice-page${dragging ? ' is-swiping' : ''}`
+  const swipeRootProps = {
+    onPointerDown: handlePointerDown,
+    onPointerMove: handlePointerMove,
+    onPointerUp: handlePointerUp,
+    onPointerCancel: handlePointerCancel,
+    onClickCapture: handleClickCapture,
+  }
+
+  const record = (correct: boolean, answerOverride?: string) => {
     if (!current) return
-    onApplyResults([{ id: current.id, correct }])
+    onApplyResults(
+      [
+        {
+          id: current.id,
+          correct,
+          userAnswer: answerOverride ?? toOriginalAnswer(userAnswer),
+        },
+      ],
+      viewMode,
+    )
     setStats((s) => ({ done: s.done + 1, correct: s.correct + (correct ? 1 : 0) }))
+    setOutcomes((prev) => ({ ...prev, [current.id]: correct }))
     setAnswered(true)
     setCorrectFlag(correct)
     setPhase('revealed')
+    if (correct && autoNextOnCorrect && viewMode === 'answer') {
+      clearAutoNext()
+      setAutoNextPending(true)
+      autoNextTimer.current = window.setTimeout(() => {
+        autoNextTimer.current = null
+        setAutoNextPending(false)
+        goNext()
+      }, AUTO_NEXT_DELAY)
+    }
   }
 
   const userAnswer =
@@ -291,9 +958,9 @@ function PracticeSession({
 
   const handleSubmit = () => {
     if (!current || !canSubmit) return
-    tapFeedback()
+    feedback()
     if (isObjective(current.type)) {
-      record(gradeAnswer(current, toOriginalAnswer(userAnswer)))
+      record(gradeAnswer(current, toOriginalAnswer(userAnswer)), toOriginalAnswer(userAnswer))
     } else {
       setPhase('selfgrade')
       setAnswered(true)
@@ -303,21 +970,21 @@ function PracticeSession({
   // 单选题、判断题：开启「选中即判分」时直接出答案，否则只记录选择
   const chooseSingle = (key: string) => {
     if (!current || phase !== 'answering' || answered) return
-    tapFeedback()
+    feedback()
     setSelected(key)
-    if (instantJudge) record(gradeAnswer(current, toOriginalAnswer(key)))
+    if (instantJudge) record(gradeAnswer(current, toOriginalAnswer(key)), toOriginalAnswer(key))
   }
 
   const chooseJudge = (value: string) => {
     if (!current || phase !== 'answering' || answered) return
-    tapFeedback()
+    feedback()
     setSelected(value)
-    if (instantJudge) record(gradeAnswer(current, value))
+    if (instantJudge) record(gradeAnswer(current, value), value)
   }
 
   const toggleMulti = (key: string) => {
     if (phase !== 'answering') return
-    tapFeedback()
+    feedback()
     setMultiSel((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
     )
@@ -376,90 +1043,102 @@ function PracticeSession({
   if (recite) {
     const answerShown = !hideAnswer
     return (
-      <div className="page practice-page">
+      <div className={practicePageClass} {...swipeRootProps}>
         <div className="page-head practice-head">
-          <button className="btn btn-ghost" onClick={onExit}>
+          <button className="btn btn-ghost" onClick={exitPractice}>
             <ArrowLeft size={16} /> 退出
           </button>
-          <h1>背题模式</h1>
+          <h1>
+            <button
+              type="button"
+              className="practice-title-btn"
+              onClick={() => setInfoOpen(true)}
+              aria-label="查看背题概览与答题设置"
+              aria-haspopup="dialog"
+              aria-expanded={infoOpen}
+            >
+              背题模式
+            </button>
+          </h1>
           <div className="practice-head-actions">
-            <div className="mode-switch">
-              <button onClick={() => switchView('answer')}>
-                <PenLine size={14} /> 答题
-              </button>
-              <button className="active" onClick={() => switchView('recite')}>
-                <BookOpen size={14} /> 背题
-              </button>
-            </div>
-            <span className="counter">
+            <button
+              type="button"
+              className="counter counter-btn"
+              onClick={() => setOverviewOpen(true)}
+              aria-label="打开答题卡"
+            >
               {index + 1} / {queue.length}
-            </span>
+            </button>
+          </div>
+          <div className="mode-switch">
+            <button onClick={() => switchView('answer')}>
+              <PenLine size={14} /> 答题
+            </button>
+            <button className="active" onClick={() => switchView('recite')}>
+              <BookOpen size={14} /> 背题
+            </button>
           </div>
         </div>
         <Progress value={((index + 1) / queue.length) * 100} />
-        <div
-          className={`card question-card ${cardSlideClass}`}
-          key={current.id}
-          onTouchStart={handleTouchStart}
-          onTouchEnd={handleTouchEnd}
-          onTouchCancel={handleTouchCancel}
-        >
-          <div className="question-meta">
-            <TypeBadge type={current.type} />
-            {current.aiGenerated && current.answer && <AIBadge />}
-            <button className="link-btn ml-auto" onClick={() => setHideAnswer((v) => !v)}>
-              {answerShown ? (
-                <>
-                  <EyeOff size={14} /> 隐藏答案
-                </>
-              ) : (
-                <>
-                  <Eye size={14} /> 显示答案
-                </>
-              )}
-            </button>
-          </div>
-          <p className="question-stem">{current.stem}</p>
-          {currentOptions.length > 0 && (
-            <ul className="option-list">
-              {currentOptions.map((o) => (
-                <li
-                  key={o.key}
-                  className={
-                    answerShown && isCorrectOption(o) ? 'option-line right' : 'option-line'
-                  }
-                >
-                  <span className="option-key">{o.key}</span>
-                  <span>{o.text}</span>
-                  {answerShown && isCorrectOption(o) && <Check size={16} />}
-                </li>
-              ))}
-            </ul>
-          )}
-          {answerShown ? (
-            <div className="answer-block">
-              <span className="label">答案</span>
-              <p>{current.answer ? correctAnswerText : '暂无答案'}</p>
-              {current.explanation && (
-                <div className="explanation">
-                  <span className="label">解析</span>
-                  <p>{current.explanation}</p>
-                </div>
-              )}
-              {current.tip && (
-                <div className="explanation">
-                  <span className="label">记忆技巧</span>
-                  <p>{current.tip}</p>
-                </div>
-              )}
-              {current.aiGenerated && (
-                <p className="ai-hint">本题由 AI 整理，仅供参考，请自行核对。</p>
-              )}
+        {renderDeck(
+          <div className="card question-card">
+            <div className="question-meta">
+              <TypeBadge type={current.type} />
+              {current.aiGenerated && current.answer && <AIBadge />}
+              <button className="link-btn ml-auto" onClick={() => setHideAnswer((v) => !v)}>
+                {answerShown ? (
+                  <>
+                    <EyeOff size={14} /> 隐藏答案
+                  </>
+                ) : (
+                  <>
+                    <Eye size={14} /> 显示答案
+                  </>
+                )}
+              </button>
             </div>
-          ) : (
-            <div className="answer-hidden">答案已隐藏，试着回忆一下</div>
-          )}
-        </div>
+            <p className="question-stem">{current.stem}</p>
+            {currentOptions.length > 0 && (
+              <ul className="option-list">
+                {currentOptions.map((o) => (
+                  <li
+                    key={o.key}
+                    className={
+                      answerShown && isCorrectOption(o) ? 'option-line right' : 'option-line'
+                    }
+                  >
+                    <span className="option-key">{o.key}</span>
+                    <span>{o.text}</span>
+                    {answerShown && isCorrectOption(o) && <Check size={16} />}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {answerShown ? (
+              <div className="answer-block">
+                <span className="label">答案</span>
+                <p>{current.answer ? correctAnswerText : '暂无答案'}</p>
+                {current.explanation && (
+                  <div className="explanation">
+                    <span className="label">解析</span>
+                    <p>{current.explanation}</p>
+                  </div>
+                )}
+                {current.tip && (
+                  <div className="explanation">
+                    <span className="label">记忆技巧</span>
+                    <p>{current.tip}</p>
+                  </div>
+                )}
+                {current.aiGenerated && (
+                  <p className="ai-hint">本题由 AI 整理，仅供参考，请自行核对。</p>
+                )}
+              </div>
+            ) : (
+              <div className="answer-hidden">答案已隐藏，试着回忆一下</div>
+            )}
+          </div>
+        )}
         <div className="practice-nav">
           <button
             className="btn btn-ghost"
@@ -468,36 +1147,70 @@ function PracticeSession({
           >
             <ChevronLeft size={16} /> 上一题
           </button>
-          <button className="btn btn-primary" onClick={goNext}>
+          <button className="btn btn-primary practice-next-btn" onClick={goNext}>
             {index + 1 >= queue.length ? '完成背题' : '下一题'}
             <ChevronRight size={16} />
           </button>
         </div>
+        <QuestionOverviewSheet
+          open={overviewOpen}
+          onClose={() => setOverviewOpen(false)}
+          title="背题概览"
+          current={index + 1}
+          total={queue.length}
+          stats={[
+            { label: '共', value: queue.length },
+            { label: '已看', value: queue.filter((q) => visited[q.id]).length },
+            { label: '还剩', value: queue.filter((q) => !visited[q.id]).length },
+          ]}
+          items={queue.map((q, i) => ({
+            label: i + 1,
+            status: visited[q.id] ? 'answered' : 'unanswered',
+            current: i === index,
+            onClick: () => jumpTo(i),
+          }))}
+        />
+        <PracticeInfoSheet
+          open={infoOpen}
+          onClose={() => setInfoOpen(false)}
+          mode="recite"
+          seconds={sessionSeconds}
+          prefs={{ instantJudge, autoNextOnCorrect, hapticsEnabled, swipeDistance }}
+          onChangePrefs={onUpdateSettings}
+        />
       </div>
     )
   }
 
   // ---------- 答题模式 ----------
   return (
-    <div className="page practice-page">
+    <div className={practicePageClass} {...swipeRootProps}>
       <div className="page-head practice-head">
-        <button className="btn btn-ghost" onClick={onExit}>
+        <button className="btn btn-ghost" onClick={exitPractice}>
           <ArrowLeft size={16} /> 退出
         </button>
-        <h1>答题练习</h1>
+        <h1>
+          <button
+            type="button"
+            className="practice-title-btn"
+            onClick={() => setInfoOpen(true)}
+            aria-label="查看练习概览与答题设置"
+            aria-haspopup="dialog"
+            aria-expanded={infoOpen}
+          >
+            答题练习
+          </button>
+        </h1>
         <div className="practice-head-actions">
-          <div className="mode-switch">
-            <button className="active" onClick={() => switchView('answer')}>
-              <PenLine size={14} /> 答题
-            </button>
-            <button onClick={() => switchView('recite')}>
-              <BookOpen size={14} /> 背题
-            </button>
-          </div>
           <div className="practice-meta">
-            <span className="counter">
+            <button
+              type="button"
+              className="counter counter-btn"
+              onClick={() => setOverviewOpen(true)}
+              aria-label="打开答题卡"
+            >
               {index + 1} / {queue.length} · 正确 {stats.correct}
-            </span>
+            </button>
             <div className="question-nav">
               <button
                 disabled={index === 0}
@@ -516,180 +1229,196 @@ function PracticeSession({
             </div>
           </div>
         </div>
+        <div className="mode-switch">
+          <button className="active" onClick={() => switchView('answer')}>
+            <PenLine size={14} /> 答题
+          </button>
+          <button onClick={() => switchView('recite')}>
+            <BookOpen size={14} /> 背题
+          </button>
+        </div>
       </div>
       <Progress value={((index + 1) / queue.length) * 100} />
 
-      <div
-        className={`card question-card ${cardSlideClass}`}
-        key={current.id}
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchCancel}
-      >
-        <div className="question-meta">
-          <TypeBadge type={current.type} />
-          {current.aiGenerated && current.answer && <AIBadge />}
-          <span className="muted ml-auto">已练 {current.seenCount} 次</span>
-        </div>
-        <p className="question-stem">{current.stem}</p>
+      {renderDeck(
+        <div className="card question-card">
+          <div className="question-meta">
+            <TypeBadge type={current.type} />
+            {current.aiGenerated && current.answer && <AIBadge />}
+            <span className="muted ml-auto">已练 {current.seenCount} 次</span>
+          </div>
+          <p className="question-stem">{current.stem}</p>
 
-        {current.type === 'single' || current.type === 'multiple' ? (
-          <>
-            <div className="option-stack">
-              {currentOptions.map((o) => (
-                <button
-                  key={o.key}
-                  className={optionClass(o)}
-                  disabled={phase !== 'answering'}
-                  onClick={() => {
-                    if (current.type === 'single') chooseSingle(o.key)
-                    else toggleMulti(o.key)
-                  }}
-                >
-                  <span className="option-key">{o.key}</span>
-                  <span className="option-text">{o.text}</span>
-                  {phase === 'revealed' && answered && isCorrectOption(o) && (
-                    <Check size={18} className="mark-right" />
-                  )}
-                  {phase === 'revealed' &&
-                    answered &&
-                    !isCorrectOption(o) &&
-                    (current.type === 'multiple'
-                      ? multiSel.includes(o.key)
-                      : selected === o.key) && (
-                      <X size={18} className="mark-wrong" />
-                    )}
-                </button>
-              ))}
-            </div>
-            {current.type === 'multiple' && phase === 'answering' && (
-              <p className="muted small">多选题，选择全部正确选项后提交</p>
-            )}
-            {current.type === 'single' && phase === 'answering' && instantJudge && (
-              <p className="muted small">选择后立即显示答案</p>
-            )}
-          </>
-        ) : current.type === 'judge' ? (
-          <>
-            <div className="judge-row">
-              {['对', '错'].map((v) => {
-                const chosen = selected === v
-                const isRight = current.answer === v
-                const classes = ['judge-btn']
-                if (chosen) classes.push('option-chosen')
-                if (phase === 'revealed' && answered && isRight) classes.push('option-right')
-                if (phase === 'revealed' && answered && chosen && !isRight) classes.push('option-wrong')
-                return (
+          {current.type === 'single' || current.type === 'multiple' ? (
+            <>
+              <div className="option-stack">
+                {currentOptions.map((o) => (
                   <button
-                    key={v}
-                    className={classes.join(' ')}
+                    key={o.key}
+                    className={optionClass(o)}
                     disabled={phase !== 'answering'}
-                    onClick={() => chooseJudge(v)}
+                    onClick={() => {
+                      if (current.type === 'single') chooseSingle(o.key)
+                      else toggleMulti(o.key)
+                    }}
                   >
-                    {v}
+                    <span className="option-key">{o.key}</span>
+                    <span className="option-text">{o.text}</span>
+                    {phase === 'revealed' && isCorrectOption(o) && (
+                      <Check size={18} className="mark-right" />
+                    )}
+                    {phase === 'revealed' &&
+                      answered &&
+                      !isCorrectOption(o) &&
+                      (current.type === 'multiple'
+                        ? multiSel.includes(o.key)
+                        : selected === o.key) && (
+                        <X size={18} className="mark-wrong" />
+                      )}
                   </button>
-                )
-              })}
-            </div>
-            {phase === 'answering' && instantJudge && (
-              <p className="muted small">选择后立即显示答案</p>
-            )}
-          </>
-        ) : current.type === 'fill' ? (
-          <input
-            className="answer-input"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="填写答案"
-            disabled={phase !== 'answering'}
-          />
-        ) : (
-          <textarea
-            className="answer-input"
-            rows={4}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="写下你的答案"
-            disabled={phase !== 'answering'}
-          />
-        )}
-
-        {phase === 'answering' && (
-          <div className="practice-actions">
-            <button
-              className="btn btn-ghost"
-              onClick={() => {
-                setAnswered(false)
-                setCorrectFlag(false)
-                setPhase('revealed')
-              }}
-            >
-              不会，看答案
-            </button>
-            {(!instantJudge || (current.type !== 'single' && current.type !== 'judge')) && (
-              <button className="btn btn-primary" onClick={handleSubmit} disabled={!canSubmit}>
-                提交答案
-              </button>
-            )}
-          </div>
-        )}
-
-        {phase === 'selfgrade' && (
-          <div className="selfgrade">
-            <div className="compare">
-              <div>
-                <span className="label">你的答案</span>
-                <p>{userAnswerText || '（空）'}</p>
+                ))}
               </div>
-              <div>
-                <span className="label">参考答案</span>
-                <p>{correctAnswerText}</p>
+              {current.type === 'multiple' && phase === 'answering' && (
+                <p className="muted small">多选题，选择全部正确选项后提交</p>
+              )}
+              {current.type === 'single' && phase === 'answering' && instantJudge && (
+                <p className="muted small">选择后立即显示答案</p>
+              )}
+            </>
+          ) : current.type === 'judge' ? (
+            <>
+              <div className="judge-row">
+                {['对', '错'].map((v) => {
+                  const chosen = selected === v
+                  const isRight = current.answer === v
+                  const classes = ['judge-btn']
+                  if (chosen) classes.push('option-chosen')
+                  if (phase === 'revealed' && isRight) classes.push('option-right')
+                  if (phase === 'revealed' && answered && chosen && !isRight) classes.push('option-wrong')
+                  return (
+                    <button
+                      key={v}
+                      className={classes.join(' ')}
+                      disabled={phase !== 'answering'}
+                      onClick={() => chooseJudge(v)}
+                    >
+                      {v}
+                      {phase === 'revealed' && isRight && (
+                        <Check size={18} className="mark-right" />
+                      )}
+                      {phase === 'revealed' && answered && chosen && !isRight && (
+                        <X size={18} className="mark-wrong" />
+                      )}
+                    </button>
+                  )
+                })}
               </div>
-            </div>
-            <p className="muted small">填空题/简答题请自行对照参考答案判分</p>
+              {phase === 'answering' && instantJudge && (
+                <p className="muted small">选择后立即显示答案</p>
+              )}
+            </>
+          ) : current.type === 'fill' ? (
+            <input
+              className="answer-input"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="填写答案"
+              disabled={phase !== 'answering'}
+            />
+          ) : (
+            <textarea
+              className="answer-input"
+              rows={4}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="写下你的答案"
+              disabled={phase !== 'answering'}
+            />
+          )}
+
+          {phase === 'answering' && (
             <div className="practice-actions">
-              <button className="btn btn-danger" onClick={() => record(false)}>
-                我答错了
+              <button
+                className="btn btn-ghost"
+                onClick={() => {
+                  setAnswered(false)
+                  setCorrectFlag(false)
+                  setPhase('revealed')
+                }}
+              >
+                不会，看答案
               </button>
-              <button className="btn btn-success" onClick={() => record(true)}>
-                我答对了
-              </button>
+              {(!instantJudge ||
+                (current.type !== 'single' && current.type !== 'judge') ||
+                // 弹窗里刚打开「选中即判分」时，已选但未判分的题仍可手动提交
+                (Boolean(selected) && !answered)) && (
+                <button className="btn btn-primary" onClick={handleSubmit} disabled={!canSubmit}>
+                  提交答案
+                </button>
+              )}
             </div>
-          </div>
-        )}
+          )}
 
-        {phase === 'revealed' && (
-          <div className="feedback">
-            {answered ? (
-              <div className={`feedback-banner ${correctFlag ? 'ok' : 'err'}`}>
-                {correctFlag ? <Check size={18} /> : <X size={18} />}
-                {correctFlag ? '回答正确' : '回答错误'}
+          {phase === 'selfgrade' && (
+            <div className="selfgrade">
+              <div className="compare">
+                <div>
+                  <span className="label">你的答案</span>
+                  <p>{userAnswerText || '（空）'}</p>
+                </div>
+                <div>
+                  <span className="label">参考答案</span>
+                  <p>{correctAnswerText}</p>
+                </div>
               </div>
-            ) : (
-              <div className="feedback-banner info">已查看答案</div>
-            )}
-            <div className="answer-block">
-              <span className="label">正确答案</span>
-              <p>{correctAnswerText}</p>
-              {current.explanation && (
-                <div className="explanation">
-                  <span className="label">解析</span>
-                  <p>{current.explanation}</p>
-                </div>
-              )}
-              {current.tip && (
-                <div className="explanation">
-                  <span className="label">记忆技巧</span>
-                  <p>{current.tip}</p>
-                </div>
-              )}
-              {current.aiGenerated && (
-                <p className="ai-hint">本题由 AI 整理，仅供参考，请自行核对。</p>
-              )}
+              <p className="muted small">填空题/简答题请自行对照参考答案判分</p>
+              <div className="practice-actions">
+                <button className="btn btn-danger" onClick={() => record(false)}>
+                  我答错了
+                </button>
+                <button className="btn btn-success" onClick={() => record(true)}>
+                  我答对了
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+
+          {phase === 'revealed' && (
+            <div className="feedback">
+              {answered ? (
+                <div className={`feedback-banner ${correctFlag ? 'ok' : 'err'}`}>
+                  {correctFlag ? <Check size={18} /> : <X size={18} />}
+                  {correctFlag ? '回答正确' : '回答错误'}
+                  {autoNextPending && (
+                    <span className="feedback-next">即将自动进入下一题…</span>
+                  )}
+                </div>
+              ) : (
+                <div className="feedback-banner info">已查看答案</div>
+              )}
+              <div className="answer-block">
+                <span className="label">正确答案</span>
+                <p>{correctAnswerText}</p>
+                {current.explanation && (
+                  <div className="explanation">
+                    <span className="label">解析</span>
+                    <p>{current.explanation}</p>
+                  </div>
+                )}
+                {current.tip && (
+                  <div className="explanation">
+                    <span className="label">记忆技巧</span>
+                    <p>{current.tip}</p>
+                  </div>
+                )}
+                {current.aiGenerated && (
+                  <p className="ai-hint">本题由 AI 整理，仅供参考，请自行核对。</p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       <div className="practice-nav">
         <button
           className="btn btn-ghost"
@@ -698,11 +1427,56 @@ function PracticeSession({
         >
           <ChevronLeft size={16} /> 上一题
         </button>
-        <button className="btn btn-primary" onClick={goNext}>
+        <button className="btn btn-primary practice-next-btn" onClick={goNext}>
           {index + 1 >= queue.length ? '查看结果' : '下一题'}
           <ChevronRight size={16} />
         </button>
       </div>
+      <QuestionOverviewSheet
+        open={overviewOpen}
+        onClose={() => setOverviewOpen(false)}
+        title="答题卡"
+        current={index + 1}
+        total={queue.length}
+        accuracy={{
+          value: stats.done ? Math.round((stats.correct / stats.done) * 100) : null,
+          hint: stats.done ? `答对 ${stats.correct} / 已答 ${stats.done}` : '暂无作答',
+        }}
+        stats={[
+          { label: '共', value: queue.length },
+          { label: '已答', value: Object.keys(outcomes).length },
+          {
+            label: '答对',
+            value: Object.values(outcomes).filter(Boolean).length,
+            tone: 'ok',
+          },
+          {
+            label: '答错',
+            value: Object.values(outcomes).filter((v) => !v).length,
+            tone: 'err',
+          },
+          { label: '未答', value: queue.length - Object.keys(outcomes).length },
+        ]}
+        items={queue.map((q, i) => ({
+          label: i + 1,
+          status:
+            outcomes[q.id] === true
+              ? 'correct'
+              : outcomes[q.id] === false
+                ? 'wrong'
+                : 'unanswered',
+          current: i === index,
+          onClick: () => jumpTo(i),
+        }))}
+      />
+      <PracticeInfoSheet
+        open={infoOpen}
+        onClose={() => setInfoOpen(false)}
+        mode="answer"
+        seconds={sessionSeconds}
+        prefs={{ instantJudge, autoNextOnCorrect, hapticsEnabled, swipeDistance }}
+        onChangePrefs={onUpdateSettings}
+      />
     </div>
   )
 }

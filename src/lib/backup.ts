@@ -1,4 +1,4 @@
-import type { Bank, Folder, PracticeProgress, Question } from '../types'
+import type { AnswerRecord, Bank, Folder, PracticeProgress, Question } from '../types'
 import { normalizeBank } from '../storage'
 
 export interface BackupFile {
@@ -8,6 +8,7 @@ export interface BackupFile {
   banks: Bank[]
   folders?: Folder[]
   progress?: PracticeProgress[]
+  history?: AnswerRecord[]
 }
 
 export interface MergeSummary {
@@ -17,6 +18,7 @@ export interface MergeSummary {
   mergedQuestions: number
   addedFolders: number
   progressUpdated: number
+  historyAdded: number
   totalBanks: number
 }
 
@@ -24,14 +26,17 @@ export interface MergeResult {
   banks: Bank[]
   folders: Folder[]
   progress: Record<string, PracticeProgress>
+  history: AnswerRecord[]
   summary: MergeSummary
 }
 
-/** 导出时的内容选择，未传的字段按“全选”处理 */
+/** 导出时的内容选择；答题记录默认不导出，需显式 includeHistory: true */
 export interface ExportOptions {
   /** 只导出这些题库；不传表示全部题库 */
   bankIds?: string[]
   includeProgress?: boolean
+  /** 是否导出答题记录中的逐次作答（默认不导出） */
+  includeHistory?: boolean
 }
 
 /** 导入时的内容选择，未传的字段按“全选”处理 */
@@ -39,6 +44,8 @@ export interface ImportOptions {
   /** 只导入这些题库；不传表示全部题库 */
   bankIds?: string[]
   includeProgress?: boolean
+  /** 是否合并答题记录（默认合并，备份里没有 history 时无影响） */
+  includeHistory?: boolean
 }
 
 const CONTENT_KEYS = [
@@ -69,6 +76,7 @@ export function buildBackup(
   banks: Bank[],
   folders: Folder[],
   progress: Record<string, PracticeProgress>,
+  history: AnswerRecord[],
   options: ExportOptions = {},
 ): BackupFile {
   const idSet = options.bankIds ? new Set(options.bankIds) : null
@@ -90,6 +98,9 @@ export function buildBackup(
   }
   if (options.includeProgress !== false) {
     backup.progress = Object.values(progress).filter((p) => selectedIds.has(p.bankId))
+  }
+  if (options.includeHistory === true) {
+    backup.history = history.filter((r) => selectedIds.has(r.bankId))
   }
   return backup
 }
@@ -210,6 +221,7 @@ export function parseBackup(text: string): BackupFile {  let json: unknown
   let banksRaw: unknown[] = []
   let folders: Folder[] | undefined
   let progress: PracticeProgress[] | undefined
+  let history: AnswerRecord[] | undefined
   let exportedAt = Date.now()
 
   if (Array.isArray(json)) {
@@ -270,6 +282,28 @@ export function parseBackup(text: string): BackupFile {  let json: unknown
           Array.isArray((p as PracticeProgress).queueIds),
       )
     }
+    if (Array.isArray(obj.history)) {
+      history = obj.history
+        .filter(
+          (r): r is AnswerRecord =>
+            Boolean(r) &&
+            typeof r === 'object' &&
+            typeof (r as AnswerRecord).id === 'string' &&
+            typeof (r as AnswerRecord).bankId === 'string' &&
+            typeof (r as AnswerRecord).questionId === 'string' &&
+            typeof (r as AnswerRecord).correct === 'boolean' &&
+            typeof (r as AnswerRecord).createdAt === 'number',
+        )
+        .map((r) => ({
+          id: r.id,
+          bankId: r.bankId,
+          questionId: r.questionId,
+          mode: r.mode === 'recite' || r.mode === 'exam' ? r.mode : 'answer',
+          userAnswer: typeof r.userAnswer === 'string' ? r.userAnswer : '',
+          correct: r.correct,
+          createdAt: r.createdAt,
+        }))
+    }
   }
 
   if (!banksRaw.length) throw new Error('文件里没有题库')
@@ -281,6 +315,7 @@ export function parseBackup(text: string): BackupFile {  let json: unknown
     banks,
     folders,
     progress,
+    history,
   }
 }
 
@@ -288,6 +323,7 @@ export function mergeBackup(
   currentBanks: Bank[],
   currentFolders: Folder[],
   currentProgress: Record<string, PracticeProgress>,
+  currentHistory: AnswerRecord[],
   backup: BackupFile,
   options: ImportOptions = {},
 ): MergeResult {
@@ -298,6 +334,7 @@ export function mergeBackup(
     mergedQuestions: 0,
     addedFolders: 0,
     progressUpdated: 0,
+    historyAdded: 0,
     totalBanks: 0,
   }
 
@@ -379,10 +416,23 @@ export function mergeBackup(
     }
   }
 
+  const history = currentHistory.slice()
+  if (options.includeHistory !== false) {
+    const seen = new Set(history.map((record) => record.id))
+    for (const record of backup.history ?? []) {
+      if (!incomingIds.has(record.bankId) || seen.has(record.id)) continue
+      seen.add(record.id)
+      history.push(record)
+      summary.historyAdded += 1
+    }
+    if (summary.historyAdded) history.sort((a, b) => a.createdAt - b.createdAt)
+  }
+
   return {
     banks: Array.from(bankMap.values()),
     folders: Array.from(folderMap.values()),
     progress,
+    history,
     summary,
   }
 }
