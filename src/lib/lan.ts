@@ -22,17 +22,6 @@ export interface LanAnnounceMessage extends LanChunk {
   at: number
 }
 
-export interface LanJoinMessage extends LanChunk {
-  t: 'tz-join'
-  v: 1
-  room: string
-  inst: string
-  device: string
-  plat: string
-  /** 本次配对的随机标识，用于丢弃上一次已取消请求的残留分片 */
-  req: string
-}
-
 export interface LanProbeMessage {
   t: 'tz-probe'
   v: 1
@@ -40,64 +29,6 @@ export interface LanProbeMessage {
   device: string
   at: number
 }
-
-/** 请求方单播给被请求方：请对方确认是否配对 */
-export interface LanRequestMessage {
-  t: 'tz-request'
-  v: 1
-  room: string
-  inst: string
-  device: string
-  plat: string
-  req: string
-  at: number
-}
-
-/** 被请求方回应：请求已收到，等待本机确认 */
-export interface LanAckMessage {
-  t: 'tz-ack'
-  v: 1
-  room: string
-  inst: string
-  at: number
-}
-
-/** 被请求方同意配对；inst 为目标请求方 */
-export interface LanAcceptMessage {
-  t: 'tz-accept'
-  v: 1
-  room: string
-  inst: string
-  at: number
-}
-
-/** 被请求方拒绝；inst 为目标请求方 */
-export interface LanRejectMessage {
-  t: 'tz-reject'
-  v: 1
-  inst: string
-  why: 'busy' | 'deny'
-  at: number
-}
-
-/** 请求方取消请求；inst 为请求方自身 */
-export interface LanAbortMessage {
-  t: 'tz-abort'
-  v: 1
-  room: string
-  inst: string
-  at: number
-}
-
-export type LanMessage =
-  | LanAnnounceMessage
-  | LanJoinMessage
-  | LanProbeMessage
-  | LanRequestMessage
-  | LanAckMessage
-  | LanAcceptMessage
-  | LanRejectMessage
-  | LanAbortMessage
 
 export interface LanDevice {
   room: string

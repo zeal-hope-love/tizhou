@@ -30,36 +30,11 @@ export interface ImportedInfo {
   summary: MergeSummary | null
 }
 
-/** 被请求端的待处理配对请求：本机点同意后才建立连接 */
-export interface IncomingRequest {
-  inst: string
-  from: string
-  plat: string
-  address: string
-  room: string
-  /** 请求的一次性标识 */
-  token: string
-  /** 已点同意，正在等对端的连接信息 */
-  approved: boolean
-}
-
 /** 网页端发来的连接请求（通过本机 HTTP 接口） */
 export interface WebSyncRequest {
   id: string
   from: string
   status: 'pending' | 'approved' | 'rejected'
-}
-
-/** 请求端的配对状态 */
-export interface PairRequest {
-  device: LanDevice
-  error: string
-  /** 连接信息已发出 */
-  sent: boolean
-  /** 对方已收到请求 */
-  acked: boolean
-  /** 对方已同意 */
-  accepted: boolean
 }
 
 export interface SyncSessionState {
@@ -83,8 +58,6 @@ export interface SyncSessionState {
   /** 本机局域网 IPv4 地址（应用端展示给用户手动输入用） */
   localAddrs: string[]
   answerCode: string
-  incoming: IncomingRequest | null
-  request: PairRequest | null
   webRequest: WebSyncRequest | null
 }
 
@@ -142,12 +115,9 @@ const EMPTY_STATE: SyncSessionState = {
   qrText: '',
   localAddrs: [],
   answerCode: '',
-  incoming: null,
-  request: null,
   webRequest: null,
 }
 
-const ACK_TIMEOUT = 8000
 const CONNECT_TIMEOUT = 25000
 const DEVICE_TTL = 6000
 
@@ -256,10 +226,6 @@ export class SyncSession {
   private offerPeer: SyncPeer | null = null
   private joinPeer: SyncPeer | null = null
   private activePeer: SyncPeer | null = null
-  private incoming: IncomingRequest | null = null
-  private incomingAnswer: string | null = null
-  private pairRequest: PairRequest | null = null
-  private requestToken = ''
   private chunks = new Map<
     string,
     { total: number; parts: Map<number, string>; address: string }
@@ -267,14 +233,10 @@ export class SyncSession {
   private radioTimer: number | null = null
   private pruneTimer: number | null = null
   private addrTimer: number | null = null
-  private ackTimer: number | null = null
   private waitTimer: number | null = null
-  private incomingTimer: number | null = null
-  private scanTimer: number | null = null
   /** 10 分钟未连接自动关闭的计时器 */
   private idleTimer: number | null = null
   private sessionToken = 0
-  private answerPromise: Promise<string> | null = null
 
   getState(): SyncSessionState {
     return this.state
@@ -330,205 +292,6 @@ export class SyncSession {
     this.patch({ error: '' })
   }
 
-  // ---------- 配对请求（请求端） ----------
-
-  requestPair(device: LanDevice): void {
-    if (!this.enabled || this.state.linkState !== 'idle' || this.pairRequest) return
-    if (this.incoming) {
-      this.handlers.toast('有设备正在请求与本机配对，请先处理', 'info')
-      return
-    }
-    const peer = this.makePeer('join')
-    const request: PairRequest = {
-      device,
-      error: '',
-      sent: false,
-      acked: false,
-      accepted: false,
-    }
-    const token = randomInst()
-    this.requestToken = token
-    this.setRequest(request)
-    this.patch({ peerName: device.device })
-    this.answerPromise = peer.acceptOffer(device.offerCode)
-    this.answerPromise.catch(() => {
-      // 失败统一在下面处理
-    })
-    this.sendMessage(device.address, {
-      t: 'tz-request',
-      v: 1,
-      room: device.room,
-      inst: this.inst,
-      device: this.devName(),
-      plat: this.plat,
-      req: token,
-      at: Date.now(),
-    })
-    // 连接信息生成后立即发出，对方点同意即可完成连接
-    void this.answerPromise
-      .then((answer) => this.sendJoin(device, answer, token))
-      .catch((err) => {
-        const current = this.pairRequest
-        if (!current || current.device.inst !== device.inst) return
-        this.joinPeer?.close()
-        this.joinPeer = null
-        this.answerPromise = null
-        this.setRequest({
-          ...current,
-          error: err instanceof Error ? err.message : '生成配对信息失败',
-        })
-        this.patch({ linkState: 'idle' })
-      })
-    this.clearAckTimer()
-    this.ackTimer = window.setTimeout(() => {
-      this.ackTimer = null
-      if (this.pairRequest && !this.pairRequest.acked) {
-        this.setRequest({
-          ...this.pairRequest,
-          error: '没有收到对方响应，请确认两台设备在同一 Wi-Fi 后重试',
-        })
-      }
-    }, ACK_TIMEOUT)
-  }
-
-  private sendJoin(device: LanDevice, answer: string, token: string): void {
-    const current = this.pairRequest
-    if (!current || !this.joinPeer || token !== this.requestToken) return
-    if (current.device.inst !== device.inst || current.device.room !== device.room) return
-    const parts = splitText(answer)
-    parts.forEach((data, idx) => {
-      this.sendMessage(device.address, {
-        t: 'tz-join',
-        v: 1,
-        room: device.room,
-        inst: this.inst,
-        device: this.devName(),
-        plat: this.plat,
-        req: token,
-        total: parts.length,
-        idx,
-        data,
-      })
-    })
-    this.setRequest({ ...current, sent: true, error: '' })
-  }
-
-  cancelRequest(notifyPeer = true): void {
-    const request = this.pairRequest
-    if (notifyPeer && request) {
-      this.sendMessage(request.device.address, {
-        t: 'tz-abort',
-        v: 1,
-        room: request.device.room,
-        inst: this.inst,
-        at: Date.now(),
-      })
-    }
-    this.joinPeer?.close()
-    this.joinPeer = null
-    this.answerPromise = null
-    this.requestToken = ''
-    this.clearAckTimer()
-    this.clearWaitTimer()
-    this.setRequest(null)
-    if (this.state.linkState !== 'connected') {
-      this.patch({ linkState: 'idle', peerName: '' })
-    }
-  }
-
-  // ---------- 配对请求（被请求端） ----------
-
-  /** 同意配对：通知请求方，并在收到连接信息后建立直连 */
-  approveIncoming(): void {
-    const request = this.incoming
-    if (!request || request.approved) return
-    this.sendMessage(request.address, {
-      t: 'tz-accept',
-      v: 1,
-      room: request.room,
-      inst: request.inst,
-      at: Date.now(),
-    })
-    this.setIncoming({ ...request, approved: true })
-    this.clearIncomingTimer()
-    this.incomingTimer = window.setTimeout(() => {
-      this.incomingTimer = null
-      if (!this.incoming || this.state.linkState === 'connected') return
-      this.clearIncoming()
-      this.patch({ error: '没有收到对方的配对信息，请重新发起配对', linkState: 'idle' })
-    }, CONNECT_TIMEOUT)
-    if (this.incomingAnswer) this.completeIncoming()
-  }
-
-  rejectIncoming(): void {
-    const request = this.incoming
-    if (request) {
-      this.sendMessage(request.address, {
-        t: 'tz-reject',
-        v: 1,
-        inst: request.inst,
-        why: 'deny',
-        at: Date.now(),
-      })
-    }
-    this.clearIncoming()
-  }
-
-  private completeIncoming(): void {
-    const request = this.incoming
-    const answer = this.incomingAnswer
-    if (!request || !answer) return
-    this.clearIncomingTimer()
-    this.incomingAnswer = null
-    this.setIncoming(null)
-    this.patch({ linkState: 'connecting' })
-    this.offerPeer
-      ?.acceptAnswer(answer)
-      .then(() => this.armWaitTimer())
-      .catch((err) => {
-        this.patch({
-          error: err instanceof Error ? err.message : '配对连接失败',
-          linkState: 'idle',
-        })
-        this.hardReset()
-      })
-  }
-
-  /** 扫码方已把应答广播回来：本机展示过二维码即视为同意，直接完成配对 */
-  private acceptScanAnswer(answer: string, msg: LanPacket): void {
-    const peer = this.offerPeer
-    if (!peer) return
-    this.qrToken = ''
-    this.stopTimers()
-    this.bridge?.stop()
-    this.patch({
-      linkState: 'connecting',
-      peerName: msg.device || this.state.peerName || '对方设备',
-      peerPlatform: platformLabel(msg.plat || ''),
-      error: '',
-      webRequest: null,
-    })
-    peer
-      .acceptAnswer(answer)
-      .then(() => this.armWaitTimer())
-      .catch((err) => {
-        this.patch({
-          error: err instanceof Error ? err.message : '配对连接失败',
-          linkState: 'idle',
-        })
-        this.hardReset()
-      })
-  }
-
-  private clearIncoming(): void {
-    this.clearIncomingTimer()
-    this.incomingAnswer = null
-    this.chunks.forEach((_, key) => {
-      if (key.startsWith('j-')) this.chunks.delete(key)
-    })
-    this.setIncoming(null)
-  }
-
   // ---------- 连接后的数据导入 ----------
 
   importBanks(bankIds: string[], includeHistory = false, folderId?: string | null): void {
@@ -546,9 +309,6 @@ export class SyncSession {
     this.joinPeer = null
     this.stopTimers()
     this.bridge?.stop()
-    this.incoming = null
-    this.setIncoming(null)
-    this.setRequest(null)
     this.patch({
       linkState: 'idle',
       peerName: '',
@@ -578,80 +338,21 @@ export class SyncSession {
       return
     }
     if (!this.enabled) return
-    if (this.state.linkState !== 'idle' || this.pairRequest || this.incoming) {
+    if (this.state.linkState !== 'idle') {
       this.handlers.toast('正在配对中，请先完成或取消当前配对', 'info')
       return
     }
     this.patch({ error: '' })
-    // 新版二维码（v2）以及网页端：都走 HTTP 配对接口，不再依赖二维码里的 SDP 或 UDP
-    if (qr.v >= 2 || !qr.code || !lanSupported()) {
-      const viaHttp = await this.scanPairViaHttp(qr)
-      if (viaHttp) return
-      this.patch({
-        error:
-          this.plat === 'web'
-            ? '网页直连没有成功：请确认对方是已升级到最新版的应用端、在同一 Wi-Fi，并使用新版 Chrome（首次需允许访问本地网络）。'
-            : '扫码直连没有成功：请确认对方设备已打开「设备同步」并保持显示二维码，且两台设备在同一 Wi-Fi 或热点下，然后重试。',
-        linkState: 'idle',
-      })
-      return
-    }
-    // 旧版 v1 二维码（含连接码）：保留原来的应用端 UDP 直连路径
-    const bridge = this.ensureBridge()
-    if (!bridge) {
-      this.patch({ error: '当前环境不支持局域网直连，请改用应用端扫码。' })
-      return
-    }
-    const session = this.sessionToken
-    this.stopTimers()
-    this.offerPeer?.close()
-    this.offerPeer = null
+    const viaHttp = await this.scanPairViaHttp(qr)
+    if (viaHttp) return
     this.patch({
-      linkState: 'connecting',
-      peerName: qr.device || '对方设备',
-      peerPlatform: platformLabel(qr.plat || ''),
-      answerCode: '',
+      error:
+        this.plat === 'web'
+          ? '网页直连没有成功：请确认对方是已升级到最新版的应用端、在同一 Wi-Fi，并使用新版 Chrome（首次需允许访问本地网络）。'
+          : '扫码直连没有成功：请确认对方设备已打开「设备同步」并保持显示二维码，且两台设备在同一 Wi-Fi 或热点下，然后重试。',
+      linkState: 'idle',
     })
-    const peer = this.makePeer('join')
-    try {
-      const answer = await peer.acceptOffer(qr.code)
-      if (session !== this.sessionToken || !this.enabled) return
-      const parts = splitText(answer)
-      const payloads = parts.map((data, idx) =>
-        JSON.stringify({
-          t: 'tz-join',
-          v: 1,
-          room: qr.room,
-          inst: this.inst,
-          device: this.devName(),
-          plat: this.plat,
-          req: qr.token,
-          total: parts.length,
-          idx,
-          data,
-          at: Date.now(),
-        }),
-      )
-      bridge.start()
-      const transmit = () => {
-        bridge.advertise(payloads)
-        // 广播不通时，按二维码里带的地址逐个单播
-        for (const addr of qr.addrs ?? []) {
-          for (const payload of payloads) bridge.send(addr, payload)
-        }
-      }
-      transmit()
-      this.scanTimer = window.setInterval(transmit, 800)
-      this.armWaitTimer()
-    } catch (err) {
-      this.patch({
-        error: err instanceof Error ? err.message : '扫码配对失败，请重试',
-        linkState: 'idle',
-      })
-      this.hardReset()
-    }
   }
-
   /** 扫码/输 IP 的 HTTP 配对：按令牌取回亮码方的连接信息，生成应答后经 HTTP 回传（网页端与应用端通用） */
   private async scanPairViaHttp(qr: LanQrPayload, overrideUrls?: string[]): Promise<boolean> {
     const urls = overrideUrls && overrideUrls.length ? overrideUrls : syncHttpUrlsForQr(qr)
@@ -736,7 +437,7 @@ export class SyncSession {
   async connectByIp(text: string): Promise<void> {
     const value = text.trim()
     if (!value) return
-    if (this.state.linkState !== 'idle' || this.state.incoming || this.state.webRequest?.status === 'pending') {
+    if (this.state.linkState !== 'idle' || this.state.webRequest?.status === 'pending') {
       this.handlers.toast('正在配对中，请先完成当前配对', 'info')
       return
     }
@@ -825,8 +526,6 @@ export class SyncSession {
         if (
           !this.offerCode ||
           this.state.linkState !== 'idle' ||
-          this.incoming ||
-          this.pairRequest ||
           this.state.webRequest?.status === 'pending'
         ) {
           return JSON.stringify({ ok: false, error: '当前正在配对中，请稍后重试' })
@@ -860,7 +559,7 @@ export class SyncSession {
         if (!first || !this.qrToken || first.req !== this.qrToken || first.room !== this.room) {
           return JSON.stringify({ ok: false, error: '配对码已失效，请重新扫码' })
         }
-        if (this.state.linkState !== 'idle' || this.incoming) {
+        if (this.state.linkState !== 'idle') {
           return JSON.stringify({ ok: false, error: '当前正在配对中' })
         }
         for (const message of messages) this.handleMessage(message, req.address || '')
@@ -868,7 +567,7 @@ export class SyncSession {
       }
       if (path === '/api/sync/request' && method === 'POST') {
         if (!this.enabled) return JSON.stringify({ ok: false, error: '本机没有开启局域网同步' })
-        if (this.state.linkState !== 'idle' || this.incoming || this.state.webRequest?.status === 'pending') {
+        if (this.state.linkState !== 'idle' || this.state.webRequest?.status === 'pending') {
           return JSON.stringify({ ok: false, error: '当前正在配对中，请稍后重试' })
         }
         if (!this.state.qrText) return JSON.stringify({ ok: false, error: '连接码还没生成好，请稍后重试' })
@@ -923,10 +622,6 @@ export class SyncSession {
     this.armIdleTimer()
     this.stopTimers()
     this.closePeers()
-    this.incoming = null
-    this.setIncoming(null)
-    this.setRequest(null)
-    this.answerPromise = null
     this.offerCode = ''
     this.qrToken = ''
     this.announce = []
@@ -1069,9 +764,6 @@ export class SyncSession {
     this.stopTimers()
     this.closePeers()
     this.bridge?.stop()
-    this.incoming = null
-    this.pairRequest = null
-    this.answerPromise = null
     this.offerCode = ''
     this.qrToken = ''
     this.announce = []
@@ -1095,33 +787,12 @@ export class SyncSession {
       window.clearInterval(this.addrTimer)
       this.addrTimer = null
     }
-    if (this.scanTimer) {
-      window.clearInterval(this.scanTimer)
-      this.scanTimer = null
-    }
-    this.clearAckTimer()
-    this.clearWaitTimer()
-    this.clearIncomingTimer()
-  }
-
-  private clearAckTimer(): void {
-    if (this.ackTimer) {
-      window.clearTimeout(this.ackTimer)
-      this.ackTimer = null
-    }
   }
 
   private clearWaitTimer(): void {
     if (this.waitTimer) {
       window.clearTimeout(this.waitTimer)
       this.waitTimer = null
-    }
-  }
-
-  private clearIncomingTimer(): void {
-    if (this.incomingTimer) {
-      window.clearTimeout(this.incomingTimer)
-      this.incomingTimer = null
     }
   }
 
@@ -1161,10 +832,6 @@ export class SyncSession {
 
   // ---------- 内部：UDP 消息 ----------
 
-  private sendMessage(address: string, payload: Record<string, unknown>): void {
-    this.bridge?.send(address, JSON.stringify(payload))
-  }
-
   private collect(
     key: string,
     msg: LanPacket,
@@ -1198,31 +865,6 @@ export class SyncSession {
     }
     if (!msg || typeof msg.t !== 'string') return
 
-    // ack / reject 里的 inst 指向"本机"，要先处理，避免被下面的自过滤误伤
-    if (msg.t === 'tz-ack') {
-      if (!this.pairRequest) return
-      this.clearAckTimer()
-      this.setRequest({ ...this.pairRequest, acked: true, error: '' })
-      return
-    }
-
-    if (msg.t === 'tz-accept') {
-      if (msg.inst !== this.inst || !this.pairRequest) return
-      this.clearAckTimer()
-      this.setRequest({ ...this.pairRequest, acked: true, accepted: true, error: '' })
-      this.patch({ linkState: 'connecting' })
-      this.armWaitTimer()
-      return
-    }
-
-    if (msg.t === 'tz-reject') {
-      if (msg.inst !== this.inst || !this.pairRequest) return
-      const message = msg.why === 'busy' ? '对方正在与其它设备配对' : '对方拒绝了本次配对'
-      this.cancelRequest(false)
-      this.handlers.toast(message, 'err')
-      return
-    }
-
     // 其余消息的 inst 是发送方：忽略自己发出的广播/单播
     if (msg.inst && msg.inst === this.inst) return
 
@@ -1252,72 +894,7 @@ export class SyncSession {
       return
     }
 
-    if (msg.t === 'tz-request') {
-      if (msg.room !== this.room) return
-      const requester = msg.inst || ''
-      if (!requester) return
-      if (this.state.linkState !== 'idle' || this.incoming || this.pairRequest) {
-        this.sendMessage(address, {
-          t: 'tz-reject',
-          v: 1,
-          inst: requester,
-          why: 'busy',
-          at: Date.now(),
-        })
-        return
-      }
-      const request: IncomingRequest = {
-        inst: requester,
-        from: msg.device || '另一台设备',
-        plat: msg.plat || '',
-        address,
-        room: msg.room,
-        token: msg.req || randomInst(),
-        approved: false,
-      }
-      this.setIncoming(request)
-      this.sendMessage(address, {
-        t: 'tz-ack',
-        v: 1,
-        room: this.room,
-        inst: requester,
-        at: Date.now(),
-      })
-      return
-    }
 
-    if (msg.t === 'tz-abort') {
-      if (this.incoming && this.incoming.inst === msg.inst) this.clearIncoming()
-      return
-    }
-
-    if (msg.t === 'tz-join') {
-      const requester = msg.inst || ''
-      if (!requester) return
-      // 扫码直连：二维码的一次性令牌匹配＝双方已同意，直接接受对方的应答
-      if (
-        this.qrToken &&
-        msg.req === this.qrToken &&
-        msg.room === this.room &&
-        this.state.linkState === 'idle' &&
-        !this.incoming
-      ) {
-        const scanAnswer = this.collect(`q-${this.qrToken}`, msg, address)
-        if (!scanAnswer) return
-        this.acceptScanAnswer(scanAnswer, msg)
-        return
-      }
-      const request = this.incoming
-      if (!request || requester !== request.inst) return
-      if (msg.room !== this.room || this.state.linkState !== 'idle') return
-      // 丢弃上一次已取消请求残留的分片
-      if (!msg.req || msg.req !== request.token) return
-      const answer = this.collect(`j-${request.token}`, msg, address)
-      if (!answer) return
-      this.incomingAnswer = answer
-      // 对方已同意时立刻建立连接，否则等本机点同意
-      if (request.approved) this.completeIncoming()
-    }
   }
 
   // ---------- 内部：连接状态 ----------
@@ -1407,16 +984,8 @@ export class SyncSession {
       this.clearIdleTimer()
       this.stopTimers()
       this.bridge?.stop()
-      this.incoming = null
-      this.incomingAnswer = null
-      this.pairRequest = null
-      this.requestToken = ''
-      this.answerPromise = null
-      this.clearIncomingTimer()
       this.patch({
         linkState: 'connected',
-        incoming: null,
-        request: null,
         devices: [],
         answerCode: '',
         importing: false,
@@ -1454,11 +1023,6 @@ export class SyncSession {
     this.closePeers()
     this.stopTimers()
     this.bridge?.stop()
-    this.incoming = null
-    this.pairRequest = null
-    this.answerPromise = null
-    this.setIncoming(null)
-    this.setRequest(null)
     this.patch({
       linkState: 'idle',
       peerName: '',
@@ -1484,20 +1048,6 @@ export class SyncSession {
   }
 
   // ---------- 内部：状态同步 ----------
-
-  private setIncoming(request: IncomingRequest | null): void {
-    if (!request) {
-      this.incomingAnswer = null
-      this.clearIncomingTimer()
-    }
-    this.incoming = request
-    this.patch({ incoming: request })
-  }
-
-  private setRequest(request: PairRequest | null): void {
-    this.pairRequest = request
-    this.patch({ request })
-  }
 
   private patch(patch: Partial<SyncSessionState>): void {
     this.state = { ...this.state, ...patch }

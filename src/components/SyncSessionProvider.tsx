@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { AnswerRecord, Bank, Folder, PracticeProgress } from '../types'
-import { lanSupported, type LanDevice } from '../lib/lan'
+import { lanSupported } from '../lib/lan'
 import { SyncSession, type SyncApplyResult, type SyncSessionState } from '../lib/syncLan'
 import { Modal } from './Modal'
 import { useToast } from './Toast'
@@ -27,10 +27,6 @@ export interface SyncSessionValue extends SyncSessionState {
   enabled: boolean
   lanReady: boolean
   setEnabled: (value: boolean) => void
-  requestPair: (device: LanDevice) => void
-  cancelRequest: () => void
-  approveIncoming: () => void
-  rejectIncoming: () => void
   importBanks: (bankIds: string[], includeHistory?: boolean, folderId?: string | null) => void
   disconnect: () => void
   scanPair: (text: string) => Promise<void>
@@ -117,10 +113,6 @@ export function SyncSessionProvider({
     enabled,
     lanReady: lanSupported(),
     setEnabled: onEnabledChange,
-    requestPair: (device) => engine.requestPair(device),
-    cancelRequest: () => engine.cancelRequest(true),
-    approveIncoming: () => engine.approveIncoming(),
-    rejectIncoming: () => engine.rejectIncoming(),
     importBanks: (ids, includeHistory, folderId) => engine.importBanks(ids, includeHistory, folderId),
     disconnect: () => engine.disconnect(),
     scanPair: (text) => engine.scanPair(text),
@@ -131,47 +123,9 @@ export function SyncSessionProvider({
     clearError: () => engine.clearError(),
   }
 
-  const incoming = state.incoming
-  const request = state.request
-
   return (
     <SyncCtx.Provider value={value}>
       {children}
-
-      <Modal
-        open={Boolean(incoming)}
-        title="配对请求"
-        onClose={() => engine.rejectIncoming()}
-        footer={
-          incoming?.approved ? (
-            <button className="btn btn-ghost" onClick={() => engine.rejectIncoming()}>
-              取消
-            </button>
-          ) : (
-            <>
-              <button className="btn btn-ghost" onClick={() => engine.rejectIncoming()}>
-                拒绝
-              </button>
-              <button className="btn btn-primary" onClick={() => engine.approveIncoming()}>
-                同意
-              </button>
-            </>
-          )
-        }
-      >
-        {incoming && (
-          <div className="sync-pair-ask">
-            <p>
-              <strong>「{incoming.from}」</strong>请求与本机配对。
-            </p>
-            <p className="muted small">
-              {incoming.approved
-                ? '已同意，正在建立直连…'
-                : '只有你点「同意」后才会建立连接；不想配对可以点「拒绝」。'}
-            </p>
-          </div>
-        )}
-      </Modal>
 
       <Modal
         open={state.webRequest?.status === 'pending'}
@@ -198,32 +152,6 @@ export function SyncSessionProvider({
         )}
       </Modal>
 
-      <Modal
-        open={Boolean(request)}
-        title="等待对方同意"
-        onClose={() => engine.cancelRequest(true)}
-        footer={
-          <button className="btn btn-ghost" onClick={() => engine.cancelRequest(true)}>
-            取消
-          </button>
-        }
-      >
-        {request && (
-          <div className="sync-pair-ask">
-            <p>
-              正在请求与<strong>「{request.device.device}」</strong>配对。
-            </p>
-            <p className="muted small">
-              {request.accepted
-                ? '对方已同意，正在建立直连…'
-                : request.acked
-                  ? '已通知对方，等待对方在屏幕上点「同意」…'
-                  : '正在通知对方…'}
-            </p>
-            {request.error && <p className="sync-inline-error">{request.error}</p>}
-          </div>
-        )}
-      </Modal>
     </SyncCtx.Provider>
   )
 }

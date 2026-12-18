@@ -73,26 +73,13 @@ export function SyncPage({ banks, folders, onBack }: Props) {
   const questionCount = banks.reduce((sum, bank) => sum + bank.questions.length, 0)
   const peerQuestionCount = sync.peerBanks.reduce((sum, bank) => sum + bank.questionCount, 0)
   const connected = sync.linkState === 'connected'
-  const incomingPending = sync.incoming !== null
-  const busyPairing = Boolean(sync.request) || incomingPending
+  const busyPairing = sync.linkState === 'connecting'
   const transferring = sync.importing || sync.transferring
-  const requestStage = sync.request
-    ? !sync.request.acked
-      ? `正在通知「${sync.request.device.device}」…`
-      : !sync.request.accepted
-        ? `等待「${sync.request.device.device}」在设备上点「同意」…`
-        : '对方已同意，正在建立直连…'
-    : ''
-  const incomingStage = sync.incoming
-    ? sync.incoming.approved
-      ? '已同意配对，正在建立直连…'
-      : `「${sync.incoming.from}」请求配对，请处理后继续`
-    : ''
   const statusText = transferring
     ? `${sync.transferDir === 'send' ? '正在发送题库' : '正在接收题库'}… ${sync.transfer}%`
-    : requestStage ||
-      incomingStage ||
-      (sync.linkState === 'connecting' ? '正在建立直连…' : '')
+    : sync.linkState === 'connecting'
+      ? '正在建立直连…'
+      : ''
 
   useEffect(() => {
     setSelected(new Set(sync.peerBanks.map((bank) => bank.id)))
@@ -212,22 +199,6 @@ export function SyncPage({ banks, folders, onBack }: Props) {
             </span>
           </div>
 
-          {incomingPending && (
-            <div className="sync-pending-row">
-              <span>
-                <Wifi size={15} />「{sync.incoming?.from}」请求与本机配对
-              </span>
-              <div className="sync-pending-actions">
-                <button className="link-btn" onClick={sync.approveIncoming}>
-                  同意
-                </button>
-                <button className="link-btn" onClick={sync.rejectIncoming}>
-                  拒绝
-                </button>
-              </div>
-            </div>
-          )}
-
           {sync.devices.length === 0 ? (
             <p className="muted small">
               还没有发现设备。请确认对方也打开了「局域网同步」，并且两台设备连接同一个 Wi-Fi。
@@ -247,7 +218,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
                     <span className="sync-bank-name">{device.device}</span>
                     <span className="sync-plat-chip">{platformLabel(device.plat)}</span>
                     <span className="muted small">
-                      {sync.request?.device.room === device.room ? '正在配对…' : '点击配对'}
+                      点击配对
                     </span>
                   </button>
                 </li>
@@ -541,11 +512,6 @@ export function SyncPage({ banks, folders, onBack }: Props) {
         <div className="sync-status-bar" role="status" aria-live="polite">
           <Loader2 size={16} className="sync-spin" />
           <span>{statusText}</span>
-          {sync.request && !sync.request.accepted && (
-            <button className="link-btn" onClick={sync.cancelRequest}>
-              取消
-            </button>
-          )}
         </div>
       )}
 
