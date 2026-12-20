@@ -130,6 +130,33 @@ function shouldShowIntro(): boolean {
   }
 }
 
+// 系统返回键的“上一级”页面：按页面层级回退，而不是浏览器历史
+function getParentView(view: View): View | null {
+  switch (view.name) {
+    case 'bank':
+      return { name: 'banks' }
+    case 'bankRecords':
+    case 'bankQuestions':
+    case 'practice':
+      return { name: 'bank', bankId: view.bankId }
+    case 'record':
+      return view.from === 'bankRecords'
+        ? { name: 'bankRecords', bankId: view.bankId }
+        : { name: 'bank', bankId: view.bankId }
+    case 'import':
+      return view.bankId ? { name: 'bank', bankId: view.bankId } : null
+    case 'settings':
+    case 'about':
+      return { name: 'me' }
+    case 'sync':
+      return { name: 'settings' }
+    case 'banks':
+    case 'me':
+    default:
+      return null
+  }
+}
+
 export function App() {
   const toast = useToast()
   const [banks, setBanks] = useState<Bank[]>(loadBanks)
@@ -199,6 +226,21 @@ export function App() {
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  // 鸿蒙原生壳的系统返回键：调用 window.__tizhouBack() 按页面层级回退
+  useEffect(() => {
+    const backHost = window as Window & { __tizhouBack?: () => boolean }
+    const handleNativeBack = (): boolean => {
+      const parent = getParentView(viewRef.current)
+      if (!parent) return false
+      setView(parent)
+      return true
+    }
+    backHost.__tizhouBack = handleNativeBack
+    return () => {
+      if (backHost.__tizhouBack === handleNativeBack) backHost.__tizhouBack = undefined
+    }
   }, [])
 
   useEffect(() => {
@@ -599,8 +641,19 @@ export function App() {
     setPracticeRecords((prev) => prev.filter((r) => r.bankId !== bankId))
   }
 
-  const openRecord = (bankId: string, recordId: string, filter?: RecordFilter) => {
-    setView({ name: 'record', bankId, recordId, ...(filter ? { filter } : {}) })
+  const openRecord = (
+    bankId: string,
+    recordId: string,
+    filter?: RecordFilter,
+    from?: 'bankRecords',
+  ) => {
+    setView({
+      name: 'record',
+      bankId,
+      recordId,
+      ...(filter ? { filter } : {}),
+      ...(from ? { from } : {}),
+    })
   }
 
   const resumePractice = (bank: Bank) => {
@@ -932,7 +985,9 @@ export function App() {
         records={practiceRecords
           .filter((r) => r.bankId === activeBank.id)
           .sort((a, b) => b.finishedAt - a.finishedAt)}
-        onOpenRecord={(record, filter) => openRecord(activeBank.id, record.id, filter)}
+        onOpenRecord={(record, filter) =>
+          openRecord(activeBank.id, record.id, filter, 'bankRecords')
+        }
         onBack={() => setView({ name: 'bank', bankId: activeBank.id })}
       />
     )

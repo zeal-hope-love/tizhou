@@ -8355,7 +8355,7 @@ html[data-focus='1'][data-theme] .study-sheet-stats-single .study-stat-time {
   gap: 12px;
   width: 100%;
   margin-top: 22px;
-  padding: 13px 16px;
+  padding: 16px 16px;
   text-align: left;
   font: inherit;
   color: inherit;
@@ -8463,7 +8463,7 @@ html[data-focus='1'][data-theme] .study-sheet-stats-single .study-stat-time {
 
   .bank-questions-entry {
     margin-top: 16px;
-    padding: 12px 13px;
+    padding: 15px 13px;
   }
 
   .bank-subline {

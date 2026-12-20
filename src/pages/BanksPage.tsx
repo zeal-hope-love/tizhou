@@ -36,6 +36,21 @@ interface Props {
   onDeleteBank: (id: string) => void
 }
 
+const COLLAPSED_FOLDERS_KEY = 'tizhou.collapsedFolders.v1'
+const UNFILED_FOLDER_KEY = '__unfiled__'
+
+function readCollapsedFolders(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_FOLDERS_KEY)
+    if (!raw) return new Set()
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((id): id is string => typeof id === 'string'))
+  } catch {
+    return new Set()
+  }
+}
+
 function OverviewStat({
   icon,
   label,
@@ -231,12 +246,21 @@ export function BanksPage({
   const [renameFolder, setRenameFolder] = useState<Folder | null>(null)
   const [renameName, setRenameName] = useState('')
   const [deleteFolder, setDeleteFolder] = useState<Folder | null>(null)
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsedFolders)
   // 长按 / ⋯ 弹出的题库操作面板，以及从面板里打开的二级弹窗
   const [actionBank, setActionBank] = useState<Bank | null>(null)
   const [renameBank, setRenameBank] = useState<Bank | null>(null)
   const [renameBankName, setRenameBankName] = useState('')
   const [deleteBank, setDeleteBank] = useState<Bank | null>(null)
+
+  // 折叠状态写入 localStorage，刷新或退出重进后仍保留
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify([...collapsed]))
+    } catch {
+      // localStorage 不可用时忽略，仅本次会话内生效
+    }
+  }, [collapsed])
 
   const totalQuestions = banks.reduce((s, b) => s + b.questions.length, 0)
   const totalSeen = banks.reduce(
@@ -264,6 +288,7 @@ export function BanksPage({
   const unfiledBanks = banks.filter(
     (b) => !b.folderId || !folders.some((f) => f.id === b.folderId),
   )
+  const unfiledCollapsed = collapsed.has(UNFILED_FOLDER_KEY)
 
   const openNewBank = (folderId?: string) => {
     setBankFolderId(folderId ?? '')
@@ -477,30 +502,35 @@ export function BanksPage({
 
         <section className="card folder-section">
           <div className="folder-head">
-            <div className="folder-title static">
+            <button
+              className="folder-title"
+              onClick={() => toggleFolder(UNFILED_FOLDER_KEY)}
+            >
               <span className="folder-icon">
                 <FolderClosed size={18} />
               </span>
               <span className="folder-name">未分类</span>
               <span className="muted small">{unfiledBanks.length} 个题库</span>
-            </div>
+              {unfiledCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+            </button>
           </div>
-          {unfiledBanks.length ? (
-            <div className="bank-grid folder-banks">
-              {unfiledBanks.map((bank) => (
-                <BankCard
-                  key={bank.id}
-                  bank={bank}
-                  folders={folders}
-                  onOpen={() => onOpenBank(bank.id)}
-                  onMove={(folderId) => onMoveBank(bank.id, folderId)}
-                  onActions={() => setActionBank(bank)}
-                />
-              ))}
-            </div>
-          ) : (
-            <p className="folder-empty">没有未分类题库。</p>
-          )}
+          {!unfiledCollapsed &&
+            (unfiledBanks.length ? (
+              <div className="bank-grid folder-banks">
+                {unfiledBanks.map((bank) => (
+                  <BankCard
+                    key={bank.id}
+                    bank={bank}
+                    folders={folders}
+                    onOpen={() => onOpenBank(bank.id)}
+                    onMove={(folderId) => onMoveBank(bank.id, folderId)}
+                    onActions={() => setActionBank(bank)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="folder-empty">没有未分类题库。</p>
+            ))}
         </section>
       </div>
 

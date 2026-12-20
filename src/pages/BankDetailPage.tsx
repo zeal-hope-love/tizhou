@@ -19,13 +19,7 @@ import type {
   RecordFilter,
 } from '../types'
 import { accuracyOf, formatDate, formatShortDateTime, isObjective } from '../lib/utils'
-import { formatClockDuration } from '../lib/study'
-import {
-  RECORD_MODE_LABEL,
-  recordConfigText,
-  recordCounts,
-  recordShortSummary,
-} from '../lib/records'
+import { RECORD_MODE_LABEL, recordShortSummary } from '../lib/records'
 import { Modal } from '../components/Modal'
 
 interface Props {
@@ -87,7 +81,6 @@ export function BankDetailPage({
     .filter((record) => record.bankId === bank.id)
     .slice()
     .sort((a, b) => b.finishedAt - a.finishedAt)
-  const latestRecord = bankRecords[0]
   const shownRecords = bankRecords.slice(0, 2)
 
   const resumeTotal = progress
@@ -222,25 +215,6 @@ export function BankDetailPage({
             </div>
           </div>
         </div>
-        <div className="bank-overview-record">
-          <span className="bank-record-icon">
-            <History size={16} />
-          </span>
-          {latestRecord ? (
-            <p className="bank-record-line">
-              最近练习：<strong>{RECORD_MODE_LABEL[latestRecord.mode]}</strong>
-              <span className="bank-record-sum">{recordShortSummary(latestRecord)}</span>
-              <span className="muted"> · {formatShortDateTime(latestRecord.finishedAt)}</span>
-            </p>
-          ) : (
-            <p className="bank-record-line muted">还没有练习记录，去开始一次练习吧</p>
-          )}
-          {bankRecords.length > 0 && (
-            <button className="link-btn bank-record-all" onClick={onOpenRecords}>
-              全部 {bankRecords.length} 条 <ChevronRight size={14} />
-            </button>
-          )}
-        </div>
       </section>
 
       {progress && resumeTotal > 0 && (
@@ -309,8 +283,6 @@ export function BankDetailPage({
         ) : (
           <div className="record-list">
             {shownRecords.map((record) => {
-              const counts = recordCounts(record)
-              const wrongCount = record.mode === 'recite' ? 0 : counts.wrong
               return (
                 <div
                   key={record.id}
@@ -338,23 +310,10 @@ export function BankDetailPage({
                   <span className="record-row-main">
                     <span className="record-row-title">{recordShortSummary(record)}</span>
                     <span className="record-row-sub muted small">
-                      {formatShortDateTime(record.finishedAt)} · 用时{' '}
-                      {formatClockDuration(record.duration)} · {recordConfigText(record)}
+                      {formatShortDateTime(record.finishedAt)}
                     </span>
                   </span>
                   <span className="record-row-side">
-                    {wrongCount > 0 && (
-                      <button
-                        type="button"
-                        className="badge badge-wrong record-wrong-btn"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onOpenRecord(record, 'wrong')
-                        }}
-                      >
-                        错题 {wrongCount}
-                      </button>
-                    )}
                     <ChevronRight size={16} className="record-chevron" aria-hidden="true" />
                   </span>
                 </div>

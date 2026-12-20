@@ -111,6 +111,7 @@ function ExamSession({
     return config.examMinutes > 0 ? config.examMinutes * 60 : 0
   })
   const [results, setResults] = useState<ExamItem[] | null>(null)
+  const [jumpDir, setJumpDir] = useState<'next' | 'prev' | null>(null)
   const [savedRecordId, setSavedRecordId] = useState<string | null>(null)
   const recordIdRef = useRef<string | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -283,6 +284,12 @@ function ExamSession({
     )
   }
 
+  const goTo = (target: number) => {
+    if (target === index || target < 0 || target >= queue.length) return
+    setJumpDir(target > index ? 'next' : 'prev')
+    setIndex(target)
+  }
+
   const setAnswer = (qid: string, value: string) => {
     setAnswers((prev) => ({ ...prev, [qid]: value }))
   }
@@ -316,9 +323,9 @@ function ExamSession({
     const dy = t.clientY - start.y
     if (Math.abs(dx) < swipeThresholdPx(swipeDistance) || Math.abs(dx) < Math.abs(dy) * 1.4) return
     if (dx < 0) {
-      if (index + 1 < queue.length) setIndex(index + 1)
+      if (index + 1 < queue.length) goTo(index + 1)
     } else if (index > 0) {
-      setIndex(index - 1)
+      goTo(index - 1)
     }
   }
 
@@ -445,7 +452,7 @@ function ExamSession({
         </button>
       </div>
 
-      <div className="exam-stage">
+      <div className={`exam-stage${jumpDir ? ` q-jump-${jumpDir}` : ''}`}>
           <div
             className="card question-card"
             key={current.id}
@@ -511,14 +518,14 @@ function ExamSession({
               <button
                 className="btn btn-ghost"
                 disabled={index === 0}
-                onClick={() => setIndex(index - 1)}
+                onClick={() => goTo(index - 1)}
               >
                 <ChevronLeft size={16} /> 上一题
               </button>
               <button
                 className="btn btn-primary practice-next-btn"
                 disabled={index + 1 >= queue.length}
-                onClick={() => setIndex(index + 1)}
+                onClick={() => goTo(index + 1)}
               >
                 下一题 <ChevronRight size={16} />
               </button>
@@ -584,7 +591,7 @@ function ExamSession({
             current: i === index,
             onClick: () => {
               setOverviewOpen(false)
-              setIndex(i)
+              goTo(i)
             },
           }
         })}

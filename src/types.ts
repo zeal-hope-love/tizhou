@@ -170,7 +170,14 @@ export type View =
         practice?: PracticeSessionState
       }
     }
-  | { name: 'record'; bankId: string; recordId: string; filter?: RecordFilter }
+  | {
+      name: 'record'
+      bankId: string
+      recordId: string
+      filter?: RecordFilter
+      /** 从练习记录列表进入时回退到该列表，其余入口回退到题库详情 */
+      from?: 'bankRecords'
+    }
   | { name: 'me' }
   | { name: 'settings' }
   | { name: 'sync' }

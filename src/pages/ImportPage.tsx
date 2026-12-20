@@ -232,12 +232,14 @@ export function ImportPage({
 
   return (
     <div className="page">
-      <div className="page-head">
-        <button className="btn btn-ghost" onClick={onBack}>
-          <ArrowLeft size={16} /> 返回
-        </button>
-        {bank && <h1>{`追加导入 · ${bank.name}`}</h1>}
-      </div>
+      {bank && (
+        <div className="page-head">
+          <button className="btn btn-ghost" onClick={onBack}>
+            <ArrowLeft size={16} /> 返回
+          </button>
+          <h1>{`追加导入 · ${bank.name}`}</h1>
+        </div>
+      )}
 
       {!inReview && (
         <div className="card import-card">
