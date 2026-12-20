@@ -119,7 +119,7 @@ const SLIDE_DURATION = 320
 const REVERT_DURATION = 260
 const AXIS_LOCK = 10
 /** 答对后停留多久再自动进入下一题（毫秒） */
-const AUTO_NEXT_DELAY = 800
+const AUTO_NEXT_DELAY = 500
 
 type SlidingDirection = 'next' | 'prev'
 type MotionKind = 'snap' | 'revert'

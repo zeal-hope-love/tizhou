@@ -2894,19 +2894,6 @@ select option {
   cursor: default;
 }
 
-.folder-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(124, 141, 255, 0.13);
-  border: 1px solid rgba(124, 141, 255, 0.22);
-  color: #b9c8ff;
-  flex-shrink: 0;
-}
-
 .folder-name {
   min-width: 0;
   font-size: 15px;
@@ -2920,10 +2907,24 @@ select option {
   white-space: nowrap;
 }
 
-.folder-actions {
-  display: flex;
-  gap: 2px;
+.folder-go {
+  color: var(--muted);
   flex-shrink: 0;
+}
+
+.folder-count {
+  flex-shrink: 0;
+}
+
+.folder-toggle {
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+}
+
+.folder-toggle svg {
+  width: 16px;
+  height: 16px;
 }
 
 .folder-banks {
@@ -2954,10 +2955,6 @@ select option {
 
 [data-theme='light'] .overview-stat {
   background: rgba(23, 35, 60, 0.03);
-}
-
-[data-theme='light'] .folder-icon {
-  color: #3f5fd8;
 }
 
 [data-theme='light'] .bank-move select {
@@ -3071,15 +3068,30 @@ select option {
   }
 
   .folder-head {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    gap: 4px;
   }
 
   .folder-title {
-    flex: 1 1 180px;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    column-gap: 6px;
+    row-gap: 1px;
   }
 
-  .folder-actions {
-    margin-left: auto;
+  /* 手机端让名称独占一行，完整显示不再被省略号截断 */
+  .folder-name {
+    flex: 1 1 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.35;
+  }
+
+  .folder-head .folder-toggle {
+    width: 26px;
+    height: 26px;
+    margin-left: -4px;
   }
 
   .bank-move select {
@@ -3410,17 +3422,6 @@ select option {
 
   .bank-mobile-meta span {
     white-space: nowrap;
-  }
-
-  /* 手机端触屏：文件夹操作按钮用伪元素把可点区域向上下各扩 4px，不占布局 */
-  .folder-actions .icon-btn {
-    position: relative;
-  }
-
-  .folder-actions .icon-btn::after {
-    content: '';
-    position: absolute;
-    inset: -4px 0;
   }
 
   .section-title-row .btn-sm {
@@ -6802,7 +6803,6 @@ html[data-focus='1'][data-theme] .mode-icon,
 html[data-focus='1'][data-theme] .dropzone-icon,
 html[data-focus='1'][data-theme] .empty-icon,
 html[data-focus='1'][data-theme] .resume-icon,
-html[data-focus='1'][data-theme] .folder-icon,
 html[data-focus='1'][data-theme] .sync-choice-icon,
 html[data-focus='1'][data-theme] .intro-feature-icon,
 html[data-focus='1'][data-theme] .home-stat-icon,
@@ -8469,4 +8469,26 @@ html[data-focus='1'][data-theme] .study-sheet-stats-single .study-stat-time {
   .bank-subline {
     margin: -6px 2px 10px;
   }
+}
+
+/* ---------- 文件夹详情页（从首页文件夹名称进入的二级页面） ---------- */
+.folder-detail-page .bank-overview {
+  padding-bottom: 18px;
+}
+
+.folder-detail-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 18px 16px;
+}
+
+.folder-detail-empty p {
+  margin: 0;
+}
+
+.folder-detail-page .section-title-row h2 {
+  font-size: 17px;
 }

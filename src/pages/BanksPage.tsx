@@ -1,36 +1,30 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   ArrowDownToLine,
   BookOpen,
   ChevronDown,
   ChevronRight,
-  FolderClosed,
+  ChevronUp,
   FolderPlus,
-  MoreHorizontal,
-  Pencil,
   Plus,
   Sparkles,
   Target,
   XCircle,
-  Trash2,
 } from 'lucide-react'
 import type { Bank, Folder } from '../types'
-import { accuracyOf, formatDate, truncate } from '../lib/utils'
-import { tapFeedback } from '../lib/haptics'
 import { BankActionSheet } from '../components/BankActionSheet'
+import { BankCard } from '../components/BankCard'
 import { Modal } from '../components/Modal'
 import { useToast } from '../components/Toast'
-import { Progress } from '../components/ui'
 
 interface Props {
   banks: Bank[]
   folders: Folder[]
   onOpenBank: (id: string) => void
+  onOpenFolder: (folderId: string | null) => void
   onOpenImport: () => void
   onNewBank: (name: string, folderId?: string) => void
   onNewFolder: (name: string) => void
-  onRenameFolder: (id: string, name: string) => void
-  onDeleteFolder: (id: string) => void
   onMoveBank: (bankId: string, folderId: string | null) => void
   onRenameBank: (id: string, name: string) => void
   onDeleteBank: (id: string) => void
@@ -73,166 +67,14 @@ function OverviewStat({
   )
 }
 
-function BankCard({
-  bank,
-  folders,
-  onOpen,
-  onMove,
-  onActions,
-}: {
-  bank: Bank
-  folders: Folder[]
-  onOpen: () => void
-  onMove: (folderId: string | null) => void
-  onActions: () => void
-}) {
-  const total = bank.questions.length
-  const seen = bank.questions.filter((q) => q.seenCount > 0).length
-  const wrong = bank.questions.filter((q) => q.wrong).length
-  const ai = bank.questions.filter((q) => q.aiGenerated).length
-  const effectiveFolderId =
-    bank.folderId && folders.some((f) => f.id === bank.folderId) ? bank.folderId : ''
-
-  // 触屏长按：按住 500ms 弹操作面板；手指移动超过 10px 视为滚动，取消
-  const longPressTimer = useRef<number | null>(null)
-  const pressStart = useRef<{ x: number; y: number } | null>(null)
-  const longPressFired = useRef(false)
-  const suppressClick = useRef(false)
-
-  useEffect(() => {
-    return () => {
-      if (longPressTimer.current !== null) window.clearTimeout(longPressTimer.current)
-    }
-  }, [])
-
-  const cancelLongPress = () => {
-    if (longPressTimer.current !== null) {
-      window.clearTimeout(longPressTimer.current)
-      longPressTimer.current = null
-    }
-    pressStart.current = null
-  }
-
-  return (
-    <div
-      className="card bank-card"
-      role="button"
-      tabIndex={0}
-      onClick={(e) => {
-        if (suppressClick.current) {
-          suppressClick.current = false
-          e.preventDefault()
-          e.stopPropagation()
-          return
-        }
-        onOpen()
-      }}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onOpen()
-        }
-      }}
-      onPointerDown={(e) => {
-        if (e.pointerType === 'mouse') return
-        longPressFired.current = false
-        pressStart.current = { x: e.clientX, y: e.clientY }
-        if (longPressTimer.current !== null) window.clearTimeout(longPressTimer.current)
-        longPressTimer.current = window.setTimeout(() => {
-          longPressTimer.current = null
-          longPressFired.current = true
-          tapFeedback(15)
-          onActions()
-        }, 500)
-      }}
-      onPointerMove={(e) => {
-        const start = pressStart.current
-        if (!start || longPressTimer.current === null) return
-        if (Math.abs(e.clientX - start.x) > 10 || Math.abs(e.clientY - start.y) > 10) {
-          cancelLongPress()
-        }
-      }}
-      onPointerUp={() => {
-        if (longPressFired.current) suppressClick.current = true
-        cancelLongPress()
-      }}
-      onPointerCancel={cancelLongPress}
-      onContextMenu={(e) => {
-        e.preventDefault()
-        onActions()
-      }}
-    >
-      <div className="bank-card-head">
-        <span className="bank-icon">
-          <BookOpen size={19} />
-        </span>
-        <div className="bank-title-wrap">
-          <h3>{truncate(bank.name, 26)}</h3>
-          <p className="muted small bank-updated">更新于 {formatDate(bank.updatedAt)}</p>
-        </div>
-        <button
-          type="button"
-          className="bank-more"
-          aria-label={`题库操作：${bank.name}`}
-          title="题库操作"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation()
-            onActions()
-          }}
-        >
-          <MoreHorizontal size={18} />
-        </button>
-      </div>
-      <div className="bank-numbers">
-        <span>{total} 题</span>
-        <span>已练 {seen}</span>
-        {wrong > 0 && <span className="text-err">错题 {wrong}</span>}
-        {ai > 0 && (
-          <span className="text-ai">
-            <Sparkles size={13} /> {ai}
-          </span>
-        )}
-      </div>
-      <Progress value={total ? (seen / total) * 100 : 0} />
-      <div className="bank-foot">
-        <span className="muted small">正确率 {accuracyOf(bank.questions)}%</span>
-        <div className="bank-move" onClick={(e) => e.stopPropagation()}>
-          <select
-            value={effectiveFolderId}
-            onChange={(e) => onMove(e.target.value || null)}
-            aria-label="移动到文件夹"
-            title="移动到文件夹"
-          >
-            <option value="">未分类</option>
-            {folders.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-      <div className="bank-mobile-meta">
-        <span>{total} 题</span>
-        <span>已练 {seen}</span>
-        {wrong > 0 && <span className="text-err">错题 {wrong}</span>}
-        <span>正确率 {accuracyOf(bank.questions)}%</span>
-      </div>
-    </div>
-  )
-}
-
 export function BanksPage({
   banks,
   folders,
   onOpenBank,
+  onOpenFolder,
   onOpenImport,
   onNewBank,
   onNewFolder,
-  onRenameFolder,
-  onDeleteFolder,
   onMoveBank,
   onRenameBank,
   onDeleteBank,
@@ -243,9 +85,6 @@ export function BanksPage({
   const [newBankOpen, setNewBankOpen] = useState(false)
   const [bankName, setBankName] = useState('')
   const [bankFolderId, setBankFolderId] = useState('')
-  const [renameFolder, setRenameFolder] = useState<Folder | null>(null)
-  const [renameName, setRenameName] = useState('')
-  const [deleteFolder, setDeleteFolder] = useState<Folder | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsedFolders)
   // 长按 / ⋯ 弹出的题库操作面板，以及从面板里打开的二级弹窗
   const [actionBank, setActionBank] = useState<Bank | null>(null)
@@ -318,10 +157,6 @@ export function BanksPage({
       return next
     })
   }
-
-  const deleteFolderBankCount = deleteFolder
-    ? banks.filter((b) => b.folderId === deleteFolder.id).length
-    : 0
 
   const handleRenameBank = () => {
     if (!renameBank || !renameBankName.trim()) return
@@ -440,43 +275,25 @@ export function BanksPage({
           return (
             <section className="card folder-section" key={folder.id}>
               <div className="folder-head">
-                <button className="folder-title" onClick={() => toggleFolder(folder.id)}>
-                  <span className="folder-icon">
-                    <FolderClosed size={18} />
-                  </span>
+                <button
+                  type="button"
+                  className="folder-title"
+                  onClick={() => onOpenFolder(folder.id)}
+                  aria-label={`打开文件夹：${folder.name}`}
+                >
                   <span className="folder-name">{folder.name}</span>
-                  <span className="muted small">{folderBanks.length} 个题库</span>
-                  {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  <span className="muted small folder-count">{folderBanks.length} 个题库</span>
+                  <ChevronRight size={15} className="folder-go" aria-hidden="true" />
                 </button>
-                <div className="folder-actions">
-                  <button
-                    className="icon-btn"
-                    onClick={() => openNewBank(folder.id)}
-                    aria-label="在此文件夹新建题库"
-                    title="在此文件夹新建题库"
-                  >
-                    <Plus size={16} />
-                  </button>
-                  <button
-                    className="icon-btn"
-                    onClick={() => {
-                      setRenameFolder(folder)
-                      setRenameName(folder.name)
-                    }}
-                    aria-label="重命名文件夹"
-                    title="重命名文件夹"
-                  >
-                    <Pencil size={16} />
-                  </button>
-                  <button
-                    className="icon-btn danger"
-                    onClick={() => setDeleteFolder(folder)}
-                    aria-label="删除文件夹"
-                    title="删除文件夹"
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="icon-btn folder-toggle"
+                  onClick={() => toggleFolder(folder.id)}
+                  aria-label={isCollapsed ? `展开文件夹：${folder.name}` : `折叠文件夹：${folder.name}`}
+                  title={isCollapsed ? '展开' : '折叠'}
+                >
+                  {isCollapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+                </button>
               </div>
 
               {!isCollapsed &&
@@ -494,7 +311,7 @@ export function BanksPage({
                     ))}
                   </div>
                 ) : (
-                  <p className="folder-empty">这个文件夹还没有题库，点右上角 + 新建或导入。</p>
+                  <p className="folder-empty">这个文件夹还没有题库，点文件夹名称进入后可新建。</p>
                 ))}
             </section>
           )
@@ -503,15 +320,23 @@ export function BanksPage({
         <section className="card folder-section">
           <div className="folder-head">
             <button
+              type="button"
               className="folder-title"
-              onClick={() => toggleFolder(UNFILED_FOLDER_KEY)}
+              onClick={() => onOpenFolder(null)}
+              aria-label="打开未分类"
             >
-              <span className="folder-icon">
-                <FolderClosed size={18} />
-              </span>
               <span className="folder-name">未分类</span>
-              <span className="muted small">{unfiledBanks.length} 个题库</span>
-              {unfiledCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+              <span className="muted small folder-count">{unfiledBanks.length} 个题库</span>
+              <ChevronRight size={15} className="folder-go" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn folder-toggle"
+              onClick={() => toggleFolder(UNFILED_FOLDER_KEY)}
+              aria-label={unfiledCollapsed ? '展开未分类' : '折叠未分类'}
+              title={unfiledCollapsed ? '展开' : '折叠'}
+            >
+              {unfiledCollapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
             </button>
           </div>
           {!unfiledCollapsed &&
@@ -611,67 +436,6 @@ export function BanksPage({
             </select>
           </label>
         </div>
-      </Modal>
-
-      <Modal
-        open={renameFolder !== null}
-        title="重命名文件夹"
-        onClose={() => setRenameFolder(null)}
-        footer={
-          <>
-            <button className="btn btn-ghost" onClick={() => setRenameFolder(null)}>
-              取消
-            </button>
-            <button
-              className="btn btn-primary"
-              disabled={!renameName.trim()}
-              onClick={() => {
-                if (!renameFolder) return
-                onRenameFolder(renameFolder.id, renameName.trim())
-                setRenameFolder(null)
-              }}
-            >
-              保存
-            </button>
-          </>
-        }
-      >
-        <label className="field">
-          <span>文件夹名称</span>
-          <input
-            autoFocus
-            value={renameName}
-            onChange={(e) => setRenameName(e.target.value)}
-          />
-        </label>
-      </Modal>
-
-      <Modal
-        open={deleteFolder !== null}
-        title="删除文件夹"
-        onClose={() => setDeleteFolder(null)}
-        footer={
-          <>
-            <button className="btn btn-ghost" onClick={() => setDeleteFolder(null)}>
-              取消
-            </button>
-            <button
-              className="btn btn-danger"
-              onClick={() => {
-                if (!deleteFolder) return
-                onDeleteFolder(deleteFolder.id)
-                setDeleteFolder(null)
-              }}
-            >
-              删除文件夹
-            </button>
-          </>
-        }
-      >
-        <p>
-          确定删除「{deleteFolder?.name}」吗？文件夹内的 {deleteFolderBankCount}{' '}
-          个题库会移到「未分类」，题目和练习记录不会删除。
-        </p>
       </Modal>
 
       <BankActionSheet

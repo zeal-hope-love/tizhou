@@ -47,6 +47,7 @@ import { BanksPage } from './pages/BanksPage'
 import { BankDetailPage } from './pages/BankDetailPage'
 import { BankRecordsPage } from './pages/BankRecordsPage'
 import { BankQuestionsPage } from './pages/BankQuestionsPage'
+import { FolderDetailPage } from './pages/FolderDetailPage'
 import { ImportPage } from './pages/ImportPage'
 import { PracticePage } from './pages/PracticePage'
 import { ExamPage } from './pages/ExamPage'
@@ -135,6 +136,8 @@ function getParentView(view: View): View | null {
   switch (view.name) {
     case 'bank':
       return { name: 'banks' }
+    case 'folder':
+      return { name: 'banks' }
     case 'bankRecords':
     case 'bankQuestions':
     case 'practice':
@@ -184,6 +187,7 @@ export function App() {
 
   const secondaryView =
     view.name === 'bank' ||
+    view.name === 'folder' ||
     view.name === 'bankRecords' ||
     view.name === 'bankQuestions' ||
     view.name === 'practice' ||
@@ -911,7 +915,6 @@ export function App() {
     setBanks((prev) => prev.filter((b) => b.id !== bankId))
     clearProgress(bankId)
     deleteBankRecords(bankId)
-    setView({ name: 'banks' })
     toast('题库已删除', 'ok')
   }
 
@@ -942,6 +945,12 @@ export function App() {
   }, [banks, view])
 
   useEffect(() => {
+    if (view.name === 'folder' && view.folderId && !folders.some((f) => f.id === view.folderId)) {
+      setView({ name: 'banks' })
+    }
+  }, [folders, view])
+
+  useEffect(() => {
     if (view.name === 'record' && !practiceRecords.some((r) => r.id === view.recordId)) {
       if (banks.some((b) => b.id === view.bankId)) {
         setView({ name: 'bank', bankId: view.bankId })
@@ -959,16 +968,45 @@ export function App() {
         banks={banks}
         folders={folders}
         onOpenBank={(id) => setView({ name: 'bank', bankId: id })}
+        onOpenFolder={(folderId) => setView({ name: 'folder', folderId })}
         onOpenImport={() => setView({ name: 'import' })}
         onNewBank={createEmptyBank}
         onNewFolder={createFolder}
-        onRenameFolder={renameFolder}
-        onDeleteFolder={deleteFolder}
         onMoveBank={moveBank}
         onRenameBank={renameBank}
         onDeleteBank={deleteBank}
       />
     )
+  } else if (view.name === 'folder') {
+    const activeFolder = view.folderId
+      ? folders.find((f) => f.id === view.folderId) ?? null
+      : null
+    if (!view.folderId || activeFolder) {
+      const folderBanks = view.folderId
+        ? banks.filter((b) => b.folderId === view.folderId)
+        : banks.filter((b) => !b.folderId || !folders.some((f) => f.id === b.folderId))
+      page = (
+        <FolderDetailPage
+          folder={activeFolder}
+          banks={folderBanks}
+          folders={folders}
+          onBack={() => setView({ name: 'banks' })}
+          onOpenBank={(id) => setView({ name: 'bank', bankId: id })}
+          onNewBank={(name) => createEmptyBank(name, view.folderId ?? undefined)}
+          onRenameFolder={(name) => {
+            if (view.folderId) renameFolder(view.folderId, name)
+          }}
+          onDeleteFolder={() => {
+            if (!view.folderId) return
+            deleteFolder(view.folderId)
+            setView({ name: 'banks' })
+          }}
+          onMoveBank={moveBank}
+          onRenameBank={renameBank}
+          onDeleteBank={deleteBank}
+        />
+      )
+    }
   } else if (view.name === 'bank' && activeBank) {
     page = (
       <BankDetailPage
@@ -1136,6 +1174,7 @@ export function App() {
 
   const banksActive =
     view.name === 'banks' ||
+    view.name === 'folder' ||
     view.name === 'bank' ||
     view.name === 'bankRecords' ||
     view.name === 'bankQuestions' ||

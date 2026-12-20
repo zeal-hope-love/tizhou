@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronsRight, Focus, SlidersHorizontal, Vibrate, X } from 'lucide-react'
 import { formatClockDuration } from '../lib/study'
+import { tapFeedback } from '../lib/haptics'
 
 export type PracticeSheetMode = 'answer' | 'recite' | 'exam'
 
@@ -175,7 +176,12 @@ export function PracticeInfoSheet({
               desc="选中选项、判分时轻震一下，需要设备支持。"
               checked={prefs.hapticsEnabled}
               ariaLabel="答题震动反馈"
-              onChange={() => onChangePrefs({ hapticsEnabled: !prefs.hapticsEnabled })}
+              onChange={() => {
+                const next = !prefs.hapticsEnabled
+                onChangePrefs({ hapticsEnabled: next })
+                // 打开开关的瞬间立刻震一下，让用户马上知道震动反馈已生效
+                if (next) tapFeedback()
+              }}
             />
 
             <PrefSwitch

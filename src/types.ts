@@ -154,6 +154,7 @@ export interface AnswerRecord {
 
 export type View =
   | { name: 'banks' }
+  | { name: 'folder'; folderId: string | null }
   | { name: 'bank'; bankId: string }
   | { name: 'bankRecords'; bankId: string }
   | { name: 'bankQuestions'; bankId: string }

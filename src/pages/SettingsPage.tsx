@@ -32,6 +32,7 @@ import type {
 } from '../types'
 import { SWIPE_DISTANCE_OPTIONS, swipeThresholdPx } from '../lib/swipe'
 import { buildBackup, downloadBackup } from '../lib/backup'
+import { tapFeedback } from '../lib/haptics'
 import { clearAllData } from '../storage'
 import {
   harmonyAgentConfigure,
@@ -242,7 +243,12 @@ export function SettingsPage({
   const toggleAutoNextOnCorrect = () =>
     onSave({ ...settings, autoNextOnCorrect: !autoNextOnCorrect })
   const hapticsEnabled = settings.hapticsEnabled !== false
-  const toggleHaptics = () => onSave({ ...settings, hapticsEnabled: !hapticsEnabled })
+  const toggleHaptics = () => {
+    const next = !hapticsEnabled
+    onSave({ ...settings, hapticsEnabled: next })
+    // 打开开关的瞬间立刻震一下，让用户马上知道震动反馈已生效
+    if (next) tapFeedback()
+  }
   const focusMode = settings.focusMode === true
   const toggleFocusMode = () => onSave({ ...settings, focusMode: !focusMode })
   const swipeDistance = settings.swipeDistance
