@@ -1,4 +1,4 @@
-import type { AnswerRecord, Bank, Folder, PracticeProgress } from '../types'
+import type { AnswerRecord, Bank, Folder, PracticeProgress, PracticeRecord } from '../types'
 import {
   mergeBackup,
   parseBackup,
@@ -14,6 +14,7 @@ export interface LocalSnapshot {
   folders: Folder[]
   progress: Record<string, PracticeProgress>
   history: AnswerRecord[]
+  records: PracticeRecord[]
 }
 
 export type LinkState = 'connecting' | 'connected' | 'failed' | 'closed'
@@ -372,7 +373,12 @@ export class SyncPeer {
         wanted.some((bank) => bank.id === p.bankId),
       ),
       ...(includeHistory
-        ? { history: snapshot.history.filter((r) => wanted.some((bank) => bank.id === r.bankId)) }
+        ? {
+            history: snapshot.history.filter((r) => wanted.some((bank) => bank.id === r.bankId)),
+            records: snapshot.records.filter((r) =>
+              wanted.some((bank) => bank.id === r.bankId),
+            ),
+          }
         : {}),
     }
     const json = JSON.stringify(payload)
@@ -499,7 +505,15 @@ export class SyncPeer {
       }
       backup.banks = backup.banks.map((bank) => normalizeBank(bank))
       const local = this.getLocal()
-      const result = mergeBackup(local.banks, local.folders, local.progress, local.history, backup)
+      const result = mergeBackup(
+        local.banks,
+        local.folders,
+        local.progress,
+        local.history,
+        backup,
+        {},
+        local.records,
+      )
       const importedQuestions = backup.banks.reduce(
         (sum, bank) => sum + bank.questions.length,
         0,

@@ -236,7 +236,7 @@ export function ImportPage({
         <button className="btn btn-ghost" onClick={onBack}>
           <ArrowLeft size={16} /> 返回
         </button>
-        <h1>{bank ? `追加导入 · ${bank.name}` : '导入题库'}</h1>
+        {bank && <h1>{`追加导入 · ${bank.name}`}</h1>}
       </div>
 
       {!inReview && (

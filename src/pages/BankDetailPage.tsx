@@ -1,15 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import {
-  ArrowDownToLine,
   ArrowLeft,
   ArrowUpFromLine,
+  ChevronRight,
   Eye,
   History,
+  ListChecks,
   Pencil,
   PenLine,
-  Plus,
-  Search,
-  Sparkles,
   Timer,
   Trash2,
 } from 'lucide-react'
@@ -17,49 +15,37 @@ import type {
   Bank,
   PracticeConfig,
   PracticeProgress,
-  Question,
-  QuestionDraft,
+  PracticeRecord,
+  RecordFilter,
 } from '../types'
+import { accuracyOf, formatDate, formatShortDateTime, isObjective } from '../lib/utils'
+import { formatClockDuration } from '../lib/study'
 import {
-  accuracyOf,
-  answerDisplay,
-  formatDate,
-  isObjective,
-  truncate,
-  uid,
-} from '../lib/utils'
+  RECORD_MODE_LABEL,
+  recordConfigText,
+  recordCounts,
+  recordShortSummary,
+} from '../lib/records'
 import { Modal } from '../components/Modal'
-import { QuestionEditor } from '../components/QuestionEditor'
-import { TypeBadge, AIBadge, MissingBadge, Progress } from '../components/ui'
-import { useToast } from '../components/Toast'
 
 interface Props {
   bank: Bank
   progress?: PracticeProgress
+  /** 该题库的练习记录（按完成时间倒序） */
+  records: PracticeRecord[]
+  onOpenRecord: (record: PracticeRecord, filter?: RecordFilter) => void
+  onOpenRecords: () => void
+  onOpenQuestions: () => void
   onBack: () => void
   onStart: (config: PracticeConfig) => void
   onResume: () => void
   onClearProgress: () => void
-  onImportAppend: () => void
   onUpdateBank: (bank: Bank) => void
   onDeleteBank: () => void
 }
 
 type Mode = 'answer' | 'recite' | 'exam'
 type Scope = 'all' | 'unseen' | 'wrong'
-
-const EMPTY_DRAFT: QuestionDraft = {
-  type: 'single',
-  stem: '',
-  options: [
-    { key: 'A', text: '' },
-    { key: 'B', text: '' },
-    { key: 'C', text: '' },
-    { key: 'D', text: '' },
-  ],
-  answer: '',
-  explanation: '',
-}
 
 function formatClock(seconds: number): string {
   const m = Math.floor(seconds / 60)
@@ -70,34 +56,39 @@ function formatClock(seconds: number): string {
 export function BankDetailPage({
   bank,
   progress,
+  records,
+  onOpenRecord,
+  onOpenRecords,
+  onOpenQuestions,
   onBack,
   onStart,
   onResume,
   onClearProgress,
-  onImportAppend,
   onUpdateBank,
   onDeleteBank,
 }: Props) {
-  const toast = useToast()
   const [mode, setMode] = useState<Mode | null>(null)
   const [scope, setScope] = useState<Scope>('all')
   const [order, setOrder] = useState<'seq' | 'random'>('seq')
   const [shuffleOptions, setShuffleOptions] = useState(true)
   const [examCount, setExamCount] = useState(20)
   const [examMinutes, setExamMinutes] = useState(30)
-  const [editing, setEditing] = useState<{ id: string; draft: QuestionDraft } | null>(null)
-  const [deleteQid, setDeleteQid] = useState<string | null>(null)
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameValue, setRenameValue] = useState(bank.name)
   const [deleteBankOpen, setDeleteBankOpen] = useState(false)
-  const [search, setSearch] = useState('')
-  const [typeFilter, setTypeFilter] = useState<'all' | Question['type']>('all')
 
   const total = bank.questions.length
   const seen = bank.questions.filter((q) => q.seenCount > 0).length
   const wrong = bank.questions.filter((q) => q.wrong).length
   const aiCount = bank.questions.filter((q) => q.aiGenerated).length
   const objectiveCount = bank.questions.filter((q) => isObjective(q.type)).length
+  const progressPct = total ? Math.round((seen / total) * 100) : 0
+  const bankRecords = records
+    .filter((record) => record.bankId === bank.id)
+    .slice()
+    .sort((a, b) => b.finishedAt - a.finishedAt)
+  const latestRecord = bankRecords[0]
+  const shownRecords = bankRecords.slice(0, 2)
 
   const resumeTotal = progress
     ? progress.queueIds.filter((id) => bank.questions.some((q) => q.id === id)).length
@@ -105,12 +96,6 @@ export function BankDetailPage({
   const resumeIndex = progress
     ? Math.min(progress.index + 1, Math.max(1, resumeTotal))
     : 0
-
-  const filtered = bank.questions.filter((q) => {
-    if (typeFilter !== 'all' && q.type !== typeFilter) return false
-    if (search.trim() && !q.stem.toLowerCase().includes(search.trim().toLowerCase())) return false
-    return true
-  })
 
   const scopeCount = (s: Scope): number =>
     s === 'all'
@@ -140,44 +125,6 @@ export function BankDetailPage({
     }
     setMode(null)
     onStart(config)
-  }
-
-  const saveQuestion = (draft: QuestionDraft) => {
-    if (!editing) return
-    if (editing.id === 'new') {
-      const q: Question = {
-        ...draft,
-        tip: draft.tip ?? '',
-        id: uid(),
-        aiGenerated: false,
-        seenCount: 0,
-        correctCount: 0,
-        wrong: false,
-      }
-      onUpdateBank({ ...bank, questions: [...bank.questions, q], updatedAt: Date.now() })
-      toast('已添加题目', 'ok')
-    } else {
-      onUpdateBank({
-        ...bank,
-        updatedAt: Date.now(),
-        questions: bank.questions.map((q) =>
-          q.id === editing.id ? { ...q, ...draft, tip: draft.tip ?? q.tip } : q,
-        ),
-      })
-      toast('已保存修改', 'ok')
-    }
-    setEditing(null)
-  }
-
-  const removeQuestion = () => {
-    if (!deleteQid) return
-    onUpdateBank({
-      ...bank,
-      updatedAt: Date.now(),
-      questions: bank.questions.filter((q) => q.id !== deleteQid),
-    })
-    setDeleteQid(null)
-    toast('已删除题目', 'ok')
   }
 
   const exportJson = () => {
@@ -235,33 +182,66 @@ export function BankDetailPage({
         </div>
       </div>
 
-      <div className="bank-stat-row">
-        <div className="bank-stat card">
-          <span className="bank-stat-num">{total}</span>
-          <span className="muted small">总题数</span>
+      <section className="card bank-overview">
+        <div className="bank-overview-main">
+          <div
+            className="bank-ring"
+            style={{
+              background: `conic-gradient(var(--accent) ${progressPct}%, var(--ring-track) 0)`,
+            }}
+            aria-hidden="true"
+          >
+            <div className="bank-ring-inner">
+              <strong>{progressPct}%</strong>
+              <span>已练</span>
+            </div>
+          </div>
+          <div className="bank-overview-text">
+            <span className="bank-overview-kicker">练习进度</span>
+            <strong className="bank-overview-count">
+              {seen}
+              <em> / {total} 题</em>
+            </strong>
+            <p className="muted small">
+              还剩 {Math.max(0, total - seen)} 题 · 客观题 {objectiveCount} 题 · 更新于{' '}
+              {formatDate(bank.updatedAt)}
+            </p>
+          </div>
+          <div className="bank-overview-metrics">
+            <div className="bank-metric">
+              <strong>{accuracyOf(bank.questions)}%</strong>
+              <span>正确率</span>
+            </div>
+            <div className="bank-metric">
+              <strong className="text-err">{wrong}</strong>
+              <span>错题</span>
+            </div>
+            <div className="bank-metric">
+              <strong className="text-ai">{aiCount}</strong>
+              <span>AI 整理</span>
+            </div>
+          </div>
         </div>
-        <div className="bank-stat card">
-          <span className="bank-stat-num">{seen}</span>
-          <span className="muted small">已练题数</span>
+        <div className="bank-overview-record">
+          <span className="bank-record-icon">
+            <History size={16} />
+          </span>
+          {latestRecord ? (
+            <p className="bank-record-line">
+              最近练习：<strong>{RECORD_MODE_LABEL[latestRecord.mode]}</strong>
+              <span className="bank-record-sum">{recordShortSummary(latestRecord)}</span>
+              <span className="muted"> · {formatShortDateTime(latestRecord.finishedAt)}</span>
+            </p>
+          ) : (
+            <p className="bank-record-line muted">还没有练习记录，去开始一次练习吧</p>
+          )}
+          {bankRecords.length > 0 && (
+            <button className="link-btn bank-record-all" onClick={onOpenRecords}>
+              全部 {bankRecords.length} 条 <ChevronRight size={14} />
+            </button>
+          )}
         </div>
-        <div className="bank-stat card">
-          <span className="bank-stat-num">{accuracyOf(bank.questions)}%</span>
-          <span className="muted small">正确率</span>
-        </div>
-        <div className="bank-stat card">
-          <span className="bank-stat-num text-err">{wrong}</span>
-          <span className="muted small">错题</span>
-        </div>
-        <div className="bank-stat card">
-          <span className="bank-stat-num text-ai">{aiCount}</span>
-          <span className="muted small">AI 整理</span>
-        </div>
-      </div>
-
-      <Progress value={total ? (seen / total) * 100 : 0} />
-      <p className="muted small">
-        进度 {seen} / {total} · 客观题 {objectiveCount} 题 · 更新于 {formatDate(bank.updatedAt)}
-      </p>
+      </section>
 
       {progress && resumeTotal > 0 && (
         <div className="card resume-card">
@@ -315,92 +295,89 @@ export function BankDetailPage({
         ))}
       </div>
 
-      <div className="section-title-row">
-        <h2>题目管理</h2>
-        <div className="head-actions">
-          <button className="btn btn-ghost btn-sm" onClick={onImportAppend}>
-            <ArrowDownToLine size={15} /> 追加导入
-          </button>
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={() => setEditing({ id: 'new', draft: { ...EMPTY_DRAFT, options: EMPTY_DRAFT.options.map((o) => ({ ...o })) } })}
-          >
-            <Plus size={15} /> 添加题目
-          </button>
+      <section className="record-section" id="bank-records">
+        <div className="section-title-row">
+          <h2>练习记录</h2>
+          <span className="muted small">
+            {bankRecords.length
+              ? `共 ${bankRecords.length} 轮 · 点击任一记录查看答题情况`
+              : '点进练习就会留下记录'}
+          </span>
         </div>
-      </div>
-
-      <div className="list-toolbar">
-        <div className="search-box">
-          <Search size={16} />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索题目…"
-          />
-        </div>
-        <select
-          className="filter-select"
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value as 'all' | Question['type'])}
-        >
-          <option value="all">全部题型</option>
-          <option value="single">单选题</option>
-          <option value="multiple">多选题</option>
-          <option value="judge">判断题</option>
-          <option value="fill">填空题</option>
-          <option value="short">简答题</option>
-        </select>
-      </div>
-
-      {filtered.length === 0 ? (
-        <div className="card empty-bank">
-          <p>{total ? '没有匹配的题目' : '题库还是空的，导入或手动添加题目吧'}</p>
-        </div>
-      ) : (
-        <div className="question-list">
-          {filtered.map((q, i) => (
-            <div className="card question-row" key={q.id}>
-              <div className="question-row-main">
-                <div className="draft-badges">
-                  <span className="draft-index">{i + 1}</span>
-                  <TypeBadge type={q.type} />
-                  {q.aiGenerated && <AIBadge compact />}
-                  {!q.answer && <MissingBadge />}
-                  {q.wrong && <span className="badge badge-wrong">错题</span>}
+        {bankRecords.length === 0 ? (
+          <div className="card record-empty">还没有练习记录，去开始一次练习吧。</div>
+        ) : (
+          <div className="record-list">
+            {shownRecords.map((record) => {
+              const counts = recordCounts(record)
+              const wrongCount = record.mode === 'recite' ? 0 : counts.wrong
+              return (
+                <div
+                  key={record.id}
+                  className="card record-row"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onOpenRecord(record)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      onOpenRecord(record)
+                    }
+                  }}
+                >
+                  <span className={`record-mode-badge record-mode-${record.mode}`}>
+                    {record.mode === 'answer' ? (
+                      <PenLine size={13} />
+                    ) : record.mode === 'recite' ? (
+                      <Eye size={13} />
+                    ) : (
+                      <Timer size={13} />
+                    )}
+                    {RECORD_MODE_LABEL[record.mode]}
+                  </span>
+                  <span className="record-row-main">
+                    <span className="record-row-title">{recordShortSummary(record)}</span>
+                    <span className="record-row-sub muted small">
+                      {formatShortDateTime(record.finishedAt)} · 用时{' '}
+                      {formatClockDuration(record.duration)} · {recordConfigText(record)}
+                    </span>
+                  </span>
+                  <span className="record-row-side">
+                    {wrongCount > 0 && (
+                      <button
+                        type="button"
+                        className="badge badge-wrong record-wrong-btn"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onOpenRecord(record, 'wrong')
+                        }}
+                      >
+                        错题 {wrongCount}
+                      </button>
+                    )}
+                    <ChevronRight size={16} className="record-chevron" aria-hidden="true" />
+                  </span>
                 </div>
-                <p className="question-row-stem">{truncate(q.stem, 110)}</p>
-                <p className="muted small">
-                  答案：{q.answer ? truncate(answerDisplay(q), 80) : '暂无'}
-                  {q.seenCount > 0 && ` · 已练 ${q.seenCount} 次 · 答对 ${q.correctCount} 次`}
-                </p>
-              </div>
-              <div className="draft-actions">
-                <button
-                  className="icon-btn"
-                  aria-label="编辑"
-                  onClick={() => setEditing({ id: q.id, draft: { ...q } })}
-                >
-                  <Pencil size={16} />
-                </button>
-                <button
-                  className="icon-btn danger"
-                  aria-label="删除"
-                  onClick={() => setDeleteQid(q.id)}
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+              )
+            })}
+            <button className="btn btn-ghost btn-block bank-records-more" onClick={onOpenRecords}>
+              显示更多（共 {bankRecords.length} 条）
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        )}
+      </section>
 
-      {aiCount > 0 && (
-        <p className="footnote">
-          <Sparkles size={13} /> 标注「AI」的题目由 Agent 生成或校对，仅供参考，请以教材和老师讲解为准。
-        </p>
-      )}
+      <button className="card bank-questions-entry" onClick={onOpenQuestions}>
+        <span className="bank-questions-entry-icon">
+          <ListChecks size={18} />
+        </span>
+        <span className="bank-questions-entry-text">
+          <strong>题目管理</strong>
+          <span className="muted small">共 {total} 题 · 搜索、添加、编辑、导入</span>
+        </span>
+        <ChevronRight size={17} className="bank-questions-entry-go" aria-hidden="true" />
+      </button>
 
       {/* 模式配置 */}
       <Modal
@@ -544,35 +521,6 @@ export function BankDetailPage({
             </p>
           </div>
         )}
-      </Modal>
-
-      {/* 编辑题目 */}
-      {editing && (
-        <QuestionEditor
-          title={editing.id === 'new' ? '添加题目' : '编辑题目'}
-          initial={editing.draft}
-          onClose={() => setEditing(null)}
-          onSave={saveQuestion}
-        />
-      )}
-
-      {/* 删除单题 */}
-      <Modal
-        open={deleteQid !== null}
-        title="删除题目"
-        onClose={() => setDeleteQid(null)}
-        footer={
-          <>
-            <button className="btn btn-ghost" onClick={() => setDeleteQid(null)}>
-              取消
-            </button>
-            <button className="btn btn-danger" onClick={removeQuestion}>
-              删除
-            </button>
-          </>
-        }
-      >
-        <p>删除后无法恢复，确定删除这道题吗？</p>
       </Modal>
 
       {/* 重命名 */}

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDownToLine,
   BookOpen,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   FolderClosed,
   FolderPlus,
+  MoreHorizontal,
   Pencil,
   Plus,
   Sparkles,
@@ -15,7 +16,10 @@ import {
 } from 'lucide-react'
 import type { Bank, Folder } from '../types'
 import { accuracyOf, formatDate, truncate } from '../lib/utils'
+import { tapFeedback } from '../lib/haptics'
+import { BankActionSheet } from '../components/BankActionSheet'
 import { Modal } from '../components/Modal'
+import { useToast } from '../components/Toast'
 import { Progress } from '../components/ui'
 
 interface Props {
@@ -28,6 +32,8 @@ interface Props {
   onRenameFolder: (id: string, name: string) => void
   onDeleteFolder: (id: string) => void
   onMoveBank: (bankId: string, folderId: string | null) => void
+  onRenameBank: (id: string, name: string) => void
+  onDeleteBank: (id: string) => void
 }
 
 function OverviewStat({
@@ -57,11 +63,13 @@ function BankCard({
   folders,
   onOpen,
   onMove,
+  onActions,
 }: {
   bank: Bank
   folders: Folder[]
   onOpen: () => void
   onMove: (folderId: string | null) => void
+  onActions: () => void
 }) {
   const total = bank.questions.length
   const seen = bank.questions.filter((q) => q.seenCount > 0).length
@@ -70,17 +78,74 @@ function BankCard({
   const effectiveFolderId =
     bank.folderId && folders.some((f) => f.id === bank.folderId) ? bank.folderId : ''
 
+  // 触屏长按：按住 500ms 弹操作面板；手指移动超过 10px 视为滚动，取消
+  const longPressTimer = useRef<number | null>(null)
+  const pressStart = useRef<{ x: number; y: number } | null>(null)
+  const longPressFired = useRef(false)
+  const suppressClick = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimer.current !== null) window.clearTimeout(longPressTimer.current)
+    }
+  }, [])
+
+  const cancelLongPress = () => {
+    if (longPressTimer.current !== null) {
+      window.clearTimeout(longPressTimer.current)
+      longPressTimer.current = null
+    }
+    pressStart.current = null
+  }
+
   return (
     <div
       className="card bank-card"
       role="button"
       tabIndex={0}
-      onClick={onOpen}
+      onClick={(e) => {
+        if (suppressClick.current) {
+          suppressClick.current = false
+          e.preventDefault()
+          e.stopPropagation()
+          return
+        }
+        onOpen()
+      }}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           onOpen()
         }
+      }}
+      onPointerDown={(e) => {
+        if (e.pointerType === 'mouse') return
+        longPressFired.current = false
+        pressStart.current = { x: e.clientX, y: e.clientY }
+        if (longPressTimer.current !== null) window.clearTimeout(longPressTimer.current)
+        longPressTimer.current = window.setTimeout(() => {
+          longPressTimer.current = null
+          longPressFired.current = true
+          tapFeedback(15)
+          onActions()
+        }, 500)
+      }}
+      onPointerMove={(e) => {
+        const start = pressStart.current
+        if (!start || longPressTimer.current === null) return
+        if (Math.abs(e.clientX - start.x) > 10 || Math.abs(e.clientY - start.y) > 10) {
+          cancelLongPress()
+        }
+      }}
+      onPointerUp={() => {
+        if (longPressFired.current) suppressClick.current = true
+        cancelLongPress()
+      }}
+      onPointerCancel={cancelLongPress}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        onActions()
       }}
     >
       <div className="bank-card-head">
@@ -89,8 +154,21 @@ function BankCard({
         </span>
         <div className="bank-title-wrap">
           <h3>{truncate(bank.name, 26)}</h3>
-          <p className="muted small">更新于 {formatDate(bank.updatedAt)}</p>
+          <p className="muted small bank-updated">更新于 {formatDate(bank.updatedAt)}</p>
         </div>
+        <button
+          type="button"
+          className="bank-more"
+          aria-label={`题库操作：${bank.name}`}
+          title="题库操作"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onActions()
+          }}
+        >
+          <MoreHorizontal size={18} />
+        </button>
       </div>
       <div className="bank-numbers">
         <span>{total} 题</span>
@@ -121,6 +199,12 @@ function BankCard({
           </select>
         </div>
       </div>
+      <div className="bank-mobile-meta">
+        <span>{total} 题</span>
+        <span>已练 {seen}</span>
+        {wrong > 0 && <span className="text-err">错题 {wrong}</span>}
+        <span>正确率 {accuracyOf(bank.questions)}%</span>
+      </div>
     </div>
   )
 }
@@ -135,7 +219,10 @@ export function BanksPage({
   onRenameFolder,
   onDeleteFolder,
   onMoveBank,
+  onRenameBank,
+  onDeleteBank,
 }: Props) {
+  const toast = useToast()
   const [newFolderOpen, setNewFolderOpen] = useState(false)
   const [folderName, setFolderName] = useState('')
   const [newBankOpen, setNewBankOpen] = useState(false)
@@ -145,6 +232,11 @@ export function BanksPage({
   const [renameName, setRenameName] = useState('')
   const [deleteFolder, setDeleteFolder] = useState<Folder | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  // 长按 / ⋯ 弹出的题库操作面板，以及从面板里打开的二级弹窗
+  const [actionBank, setActionBank] = useState<Bank | null>(null)
+  const [renameBank, setRenameBank] = useState<Bank | null>(null)
+  const [renameBankName, setRenameBankName] = useState('')
+  const [deleteBank, setDeleteBank] = useState<Bank | null>(null)
 
   const totalQuestions = banks.reduce((s, b) => s + b.questions.length, 0)
   const totalSeen = banks.reduce(
@@ -205,6 +297,30 @@ export function BanksPage({
   const deleteFolderBankCount = deleteFolder
     ? banks.filter((b) => b.folderId === deleteFolder.id).length
     : 0
+
+  const handleRenameBank = () => {
+    if (!renameBank || !renameBankName.trim()) return
+    onRenameBank(renameBank.id, renameBankName.trim())
+    setRenameBank(null)
+  }
+
+  const exportBankJson = (bank: Bank) => {
+    const blob = new Blob([JSON.stringify(bank, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${bank.name}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast(`已导出「${bank.name}」`, 'ok')
+  }
+
+  const moveBankFromSheet = (bank: Bank, folderId: string | null) => {
+    onMoveBank(bank.id, folderId)
+    const name = folderId ? folders.find((f) => f.id === folderId)?.name : null
+    toast(name ? `已移动到「${name}」` : '已移到未分类', 'ok')
+    setActionBank(null)
+  }
 
   return (
     <div className="page">
@@ -348,6 +464,7 @@ export function BanksPage({
                         folders={folders}
                         onOpen={() => onOpenBank(bank.id)}
                         onMove={(folderId) => onMoveBank(bank.id, folderId)}
+                        onActions={() => setActionBank(bank)}
                       />
                     ))}
                   </div>
@@ -377,6 +494,7 @@ export function BanksPage({
                   folders={folders}
                   onOpen={() => onOpenBank(bank.id)}
                   onMove={(folderId) => onMoveBank(bank.id, folderId)}
+                  onActions={() => setActionBank(bank)}
                 />
               ))}
             </div>
@@ -523,6 +641,91 @@ export function BanksPage({
         <p>
           确定删除「{deleteFolder?.name}」吗？文件夹内的 {deleteFolderBankCount}{' '}
           个题库会移到「未分类」，题目和练习记录不会删除。
+        </p>
+      </Modal>
+
+      <BankActionSheet
+        bank={actionBank}
+        folders={folders}
+        onClose={() => setActionBank(null)}
+        onRename={() => {
+          if (!actionBank) return
+          setRenameBank(actionBank)
+          setRenameBankName(actionBank.name)
+          setActionBank(null)
+        }}
+        onMove={(folderId) => {
+          if (actionBank) moveBankFromSheet(actionBank, folderId)
+        }}
+        onExport={() => {
+          if (!actionBank) return
+          exportBankJson(actionBank)
+          setActionBank(null)
+        }}
+        onDelete={() => {
+          if (!actionBank) return
+          setDeleteBank(actionBank)
+          setActionBank(null)
+        }}
+      />
+
+      <Modal
+        open={renameBank !== null}
+        title="重命名题库"
+        onClose={() => setRenameBank(null)}
+        footer={
+          <>
+            <button className="btn btn-ghost" onClick={() => setRenameBank(null)}>
+              取消
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={!renameBankName.trim()}
+              onClick={handleRenameBank}
+            >
+              保存
+            </button>
+          </>
+        }
+      >
+        <label className="field">
+          <span>题库名称</span>
+          <input
+            autoFocus
+            value={renameBankName}
+            onChange={(e) => setRenameBankName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleRenameBank()
+            }}
+          />
+        </label>
+      </Modal>
+
+      <Modal
+        open={deleteBank !== null}
+        title="删除题库"
+        onClose={() => setDeleteBank(null)}
+        footer={
+          <>
+            <button className="btn btn-ghost" onClick={() => setDeleteBank(null)}>
+              取消
+            </button>
+            <button
+              className="btn btn-danger"
+              onClick={() => {
+                if (!deleteBank) return
+                onDeleteBank(deleteBank.id)
+                setDeleteBank(null)
+              }}
+            >
+              删除题库
+            </button>
+          </>
+        }
+      >
+        <p>
+          确定删除「{deleteBank?.name}」吗？题库中的 {deleteBank?.questions.length ?? 0}{' '}
+          道题和练习记录都会被清空，且无法恢复。
         </p>
       </Modal>
     </div>

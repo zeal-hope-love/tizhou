@@ -15,7 +15,7 @@ export function Modal({ open, title, onClose, children, footer, wide }: ModalPro
   return (
     <div
       className="modal-backdrop"
-      onMouseDown={(e) => {
+      onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
     >

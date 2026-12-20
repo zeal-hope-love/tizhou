@@ -439,7 +439,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
                   <div className="pref-text">
                     <strong>同时导入答题记录</strong>
                     <p className="muted small">
-                      对方的答题记录（当前进度与逐次作答，可选）；不打开只同步题库
+                      对方的答题记录（当前进度、逐次作答与练习记录，可选）；不打开只同步题库
                     </p>
                   </div>
                   <button
@@ -476,7 +476,9 @@ export function SyncPage({ banks, folders, onBack }: Props) {
                       </li>
                       <li>
                         <strong>
-                          {sync.imported.summary.progressUpdated + sync.imported.summary.historyAdded}
+                          {sync.imported.summary.progressUpdated +
+                            sync.imported.summary.historyAdded +
+                            (sync.imported.summary.recordsAdded ?? 0)}
                         </strong>{' '}
                         条答题记录已更新
                       </li>

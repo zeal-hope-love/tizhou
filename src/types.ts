@@ -105,7 +105,41 @@ export interface PracticeSessionState {
   hideAnswer: boolean
   /** 每题打乱后的选项原始 key 顺序，保证继续练习时选项和已选答案仍然对应 */
   optionOrders: Record<string, string[]>
+  /** 本轮累计用时（秒），继续练习时接着累计 */
+  elapsedSeconds?: number
 }
+
+/** 练习记录里一道题的结果：答对 / 答错 / 看过答案 / 未答 */
+export type RecordItemStatus = 'correct' | 'wrong' | 'viewed' | 'skipped'
+
+export interface PracticeRecordItem {
+  questionId: string
+  /** 本轮第几题（从 1 开始，按本轮出题顺序） */
+  number: number
+  status: RecordItemStatus
+  /** 用户作答：选择题为原始选项 key（如 A、AC），填空/简答为原文，未作答为空串 */
+  userAnswer: string
+}
+
+/** 一轮答题 / 背题 / 模拟考试的练习记录：每完成一轮保存一条，随时可回看 */
+export interface PracticeRecord {
+  id: string
+  bankId: string
+  mode: 'answer' | 'recite' | 'exam'
+  startedAt: number
+  finishedAt: number
+  /** 本轮用时（秒） */
+  duration: number
+  /** 本轮使用的练习配置（mode 与最终模式一致） */
+  config: PracticeConfig
+  items: PracticeRecordItem[]
+}
+
+/** 新建练习记录时的草稿，id 与 bankId 由 App 统一补上 */
+export type PracticeRecordDraft = Omit<PracticeRecord, 'id' | 'bankId'>
+
+/** 打开练习记录详情时使用的筛选项 */
+export type RecordFilter = 'all' | 'correct' | 'wrong' | 'viewed' | 'skipped'
 
 /** 答题记录中的一次作答：每提交一次答案记一条，用于错题分析和学习回顾 */
 export interface AnswerRecord {
@@ -121,6 +155,8 @@ export interface AnswerRecord {
 export type View =
   | { name: 'banks' }
   | { name: 'bank'; bankId: string }
+  | { name: 'bankRecords'; bankId: string }
+  | { name: 'bankQuestions'; bankId: string }
   | { name: 'import'; bankId?: string }
   | {
       name: 'practice'
@@ -134,6 +170,8 @@ export type View =
         practice?: PracticeSessionState
       }
     }
+  | { name: 'record'; bankId: string; recordId: string; filter?: RecordFilter }
+  | { name: 'me' }
   | { name: 'settings' }
   | { name: 'sync' }
   | { name: 'about' }

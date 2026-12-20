@@ -1,5 +1,13 @@
-import type { AnswerRecord, Bank, Folder, PracticeProgress, Question } from '../types'
+import type {
+  AnswerRecord,
+  Bank,
+  Folder,
+  PracticeProgress,
+  PracticeRecord,
+  Question,
+} from '../types'
 import { normalizeBank } from '../storage'
+import { normalizePracticeRecord } from './records'
 
 export interface BackupFile {
   app: 'tizhou'
@@ -9,6 +17,8 @@ export interface BackupFile {
   folders?: Folder[]
   progress?: PracticeProgress[]
   history?: AnswerRecord[]
+  /** 每完成一轮答题 / 背题 / 考试留下的练习记录 */
+  records?: PracticeRecord[]
 }
 
 export interface MergeSummary {
@@ -19,6 +29,7 @@ export interface MergeSummary {
   addedFolders: number
   progressUpdated: number
   historyAdded: number
+  recordsAdded: number
   totalBanks: number
 }
 
@@ -27,6 +38,7 @@ export interface MergeResult {
   folders: Folder[]
   progress: Record<string, PracticeProgress>
   history: AnswerRecord[]
+  records: PracticeRecord[]
   summary: MergeSummary
 }
 
@@ -78,6 +90,7 @@ export function buildBackup(
   progress: Record<string, PracticeProgress>,
   history: AnswerRecord[],
   options: ExportOptions = {},
+  records: PracticeRecord[] = [],
 ): BackupFile {
   const idSet = options.bankIds ? new Set(options.bankIds) : null
   const selectedBanks = idSet ? banks.filter((b) => idSet.has(b.id)) : banks
@@ -101,6 +114,7 @@ export function buildBackup(
   }
   if (options.includeHistory === true) {
     backup.history = history.filter((r) => selectedIds.has(r.bankId))
+    backup.records = records.filter((r) => selectedIds.has(r.bankId))
   }
   return backup
 }
@@ -222,6 +236,7 @@ export function parseBackup(text: string): BackupFile {  let json: unknown
   let folders: Folder[] | undefined
   let progress: PracticeProgress[] | undefined
   let history: AnswerRecord[] | undefined
+  let records: PracticeRecord[] | undefined
   let exportedAt = Date.now()
 
   if (Array.isArray(json)) {
@@ -304,6 +319,11 @@ export function parseBackup(text: string): BackupFile {  let json: unknown
           createdAt: r.createdAt,
         }))
     }
+    if (Array.isArray(obj.records)) {
+      records = obj.records
+        .map((item) => normalizePracticeRecord(item))
+        .filter((item): item is PracticeRecord => Boolean(item))
+    }
   }
 
   if (!banksRaw.length) throw new Error('文件里没有题库')
@@ -316,6 +336,7 @@ export function parseBackup(text: string): BackupFile {  let json: unknown
     folders,
     progress,
     history,
+    records,
   }
 }
 
@@ -326,6 +347,7 @@ export function mergeBackup(
   currentHistory: AnswerRecord[],
   backup: BackupFile,
   options: ImportOptions = {},
+  currentRecords: PracticeRecord[] = [],
 ): MergeResult {
   const summary: MergeSummary = {
     addedBanks: 0,
@@ -335,6 +357,7 @@ export function mergeBackup(
     addedFolders: 0,
     progressUpdated: 0,
     historyAdded: 0,
+    recordsAdded: 0,
     totalBanks: 0,
   }
 
@@ -428,11 +451,24 @@ export function mergeBackup(
     if (summary.historyAdded) history.sort((a, b) => a.createdAt - b.createdAt)
   }
 
+  const records = currentRecords.slice()
+  if (options.includeHistory !== false) {
+    const seenRecords = new Set(records.map((record) => record.id))
+    for (const record of backup.records ?? []) {
+      if (!incomingIds.has(record.bankId) || seenRecords.has(record.id)) continue
+      seenRecords.add(record.id)
+      records.push(record)
+      summary.recordsAdded += 1
+    }
+    if (summary.recordsAdded) records.sort((a, b) => b.finishedAt - a.finishedAt)
+  }
+
   return {
     banks: Array.from(bankMap.values()),
     folders: Array.from(folderMap.values()),
     progress,
     history,
+    records,
     summary,
   }
 }

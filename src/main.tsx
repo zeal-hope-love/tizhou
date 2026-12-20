@@ -4,6 +4,8 @@ import { App } from './App'
 import { ToastProvider } from './components/Toast'
 import appIcon from './assets/app-icon.png'
 import './styles.css'
+import './styles-settings-extra.css'
+import './styles-quiz-extra.css'
 
 // 用应用图标替换 favicon（由打包器内联，保持单文件构建自包含）
 const favicon = document.getElementById('app-favicon')

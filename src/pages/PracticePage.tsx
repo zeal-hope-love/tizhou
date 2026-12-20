@@ -24,17 +24,20 @@ import type {
   AppSettings,
   Bank,
   PracticeConfig,
+  PracticeRecordDraft,
+  PracticeRecordItem,
   PracticeSessionState,
   QOption,
   Question,
   QuestionPhase,
   QuestionRun,
+  RecordFilter,
   SwipeDistance,
 } from '../types'
 import { answerDisplay, gradeAnswer, isObjective, shuffle } from '../lib/utils'
 import { tapFeedback } from '../lib/haptics'
 import { swipeThresholdPx } from '../lib/swipe'
-import { useSessionSeconds, useStudyTimer } from '../lib/study'
+import { formatClockDuration, useSessionSeconds, useStudyTimer } from '../lib/study'
 import { TypeBadge, AIBadge, Progress, EmptyState } from '../components/ui'
 import { QuestionOverviewSheet } from '../components/QuestionOverviewSheet'
 import { PracticeInfoSheet } from '../components/PracticeInfoSheet'
@@ -49,6 +52,8 @@ interface Props {
   swipeDistance: SwipeDistance
   /** 答题反馈震动是否开启 */
   hapticsEnabled: boolean
+  /** 专注模式是否开启 */
+  focusMode: boolean
   config: PracticeConfig
   initial?: { queueIds: string[]; index: number; practice?: PracticeSessionState }
   onExit: () => void
@@ -56,6 +61,10 @@ interface Props {
     results: { id: string; correct: boolean; userAnswer?: string }[],
     mode: 'answer' | 'recite',
   ) => void
+  /** 进入练习即创建记录，作答中持续更新；返回记录 id 用于「查看答题情况」 */
+  onRecord: (draft: PracticeRecordDraft, recordId?: string) => string
+  /** 打开本轮练习的答题情况页 */
+  onViewRecord?: (recordId: string, filter?: RecordFilter) => void
   onProgress?: (
     mode: 'answer' | 'recite',
     queueIds: string[],
@@ -297,18 +306,21 @@ function PracticeSession({
   autoNextOnCorrect,
   swipeDistance,
   hapticsEnabled,
+  focusMode,
   config,
   initial,
   onExit,
   onApplyResults,
+  onRecord,
+  onViewRecord,
   onProgress,
   onFinish,
   onRestart,
   onUpdateSettings,
 }: Props & { onRestart: () => void }) {
   useStudyTimer()
-  // 本次练习已进行的时长：仅页面可见时累计
-  const sessionSeconds = useSessionSeconds()
+  // 本次练习已进行的时长：仅页面可见时累计；继续练习时接着上次的累计值
+  const sessionSeconds = useSessionSeconds(initial?.practice?.elapsedSeconds ?? 0)
 
   const feedback = () => {
     if (hapticsEnabled) tapFeedback()
@@ -374,6 +386,9 @@ function PracticeSession({
     ...(initial?.practice?.outcomes ?? {}),
   }))
   const [finished, setFinished] = useState(false)
+  /** 本轮结束后写入的练习记录 id，用于结果页的「查看答题情况」 */
+  const [savedRecordId, setSavedRecordId] = useState<string | null>(null)
+  const recordIdRef = useRef<string | null>(null)
   const [hideAnswer, setHideAnswer] = useState(() => initial?.practice?.hideAnswer === true)
   const [autoNextPending, setAutoNextPending] = useState(false)
   // 切题是一条可拖动的横向卡片轨道：dragX 跟手，index 在动画落位后才更新
@@ -403,13 +418,29 @@ function PracticeSession({
     viewMode,
     index,
     finished,
-    state: { runs, visited, outcomes, stats, hideAnswer, optionOrders } as PracticeSessionState,
+    state: {
+      runs,
+      visited,
+      outcomes,
+      stats,
+      hideAnswer,
+      optionOrders,
+      elapsedSeconds: sessionSeconds,
+    } as PracticeSessionState,
   })
   progressSnapshot.current = {
     viewMode,
     index,
     finished,
-    state: { runs, visited, outcomes, stats, hideAnswer, optionOrders },
+    state: {
+      runs,
+      visited,
+      outcomes,
+      stats,
+      hideAnswer,
+      optionOrders,
+      elapsedSeconds: sessionSeconds,
+    },
   }
 
   const current = queue[index]
@@ -492,6 +523,7 @@ function PracticeSession({
       stats,
       hideAnswer,
       optionOrders,
+      elapsedSeconds: sessionSeconds,
     })
   }, [
     viewMode,
@@ -515,6 +547,54 @@ function PracticeSession({
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [index, viewMode])
+
+  // 本轮结束（看完最后一题 / 完成背题）时，把整轮作答整理成一条练习记录并持久化。
+  // 用 effect 读取 finished 渲染后的最新 state，避免自动下一题时闭包里的统计慢一拍。
+  const buildRecordDraft = (): PracticeRecordDraft => {
+    const items: PracticeRecordItem[] = queue.map((q, i) => {
+      let status: PracticeRecordItem['status'] = 'skipped'
+      if (outcomes[q.id] === true) status = 'correct'
+      else if (outcomes[q.id] === false) status = 'wrong'
+      else if (viewMode === 'recite' ? visited[q.id] : runs[q.id]?.phase === 'revealed') {
+        status = 'viewed'
+      }
+
+      const run = runs[q.id]
+      let userAnswer = ''
+      if (run) {
+        if (q.type === 'multiple') userAnswer = originalAnswerOf(q, run.multiSel.join(''))
+        else if (q.type === 'single') userAnswer = originalAnswerOf(q, run.selected)
+        else if (q.type === 'judge') userAnswer = run.selected
+        else userAnswer = run.input
+      }
+      return { questionId: q.id, number: i + 1, status, userAnswer }
+    })
+    const finishedAt = Date.now()
+    return {
+      mode: viewMode,
+      startedAt: finishedAt - sessionSeconds * 1000,
+      finishedAt,
+      duration: sessionSeconds,
+      config: { ...config, mode: viewMode },
+      items,
+    }
+  }
+
+  // 一进入本轮练习就生成一条记录（不用等做完）；之后作答过程中的状态变化持续更新这条记录
+  useEffect(() => {
+    if (recordIdRef.current || !queue.length) return
+    const id = onRecord(buildRecordDraft())
+    recordIdRef.current = id
+    setSavedRecordId(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const id = recordIdRef.current
+    if (!id) return
+    onRecord(buildRecordDraft(), id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index, viewMode, runs, visited, outcomes, stats, sessionSeconds, finished])
 
   if (!queue.length) {
     return (
@@ -578,6 +658,12 @@ function PracticeSession({
     clearAutoNext()
     setViewMode(next)
     if (next === 'recite') setHideAnswer(false)
+  }
+
+  /** 顶栏模式切换：点当前模式打开该模式的概览弹窗，点另一项就切换过去 */
+  const handleModeClick = (next: 'answer' | 'recite') => {
+    if (next === viewMode) setInfoOpen(true)
+    else switchView(next)
   }
 
   const cardHeightAt = (target: number): number | null => {
@@ -921,15 +1007,20 @@ function PracticeSession({
         ? input
         : selected
 
-  const toOriginalAnswer = (displayAnswer: string): string => {
-    if (current.type !== 'single' && current.type !== 'multiple') return displayAnswer
+  /** 把展示用的选项 key（打乱编号后的 A/B/C/D）还原成题库里的原始 key */
+  const originalAnswerOf = (q: Question, displayAnswer: string): string => {
+    if (q.type !== 'single' && q.type !== 'multiple') return displayAnswer
+    const opts = optionMap.get(q.id) ?? []
     const letters = new Set<string>()
     displayAnswer.split('').forEach((key) => {
-      const opt = currentOptions.find((o) => o.key === key)
+      const opt = opts.find((o) => o.key === key)
       if (opt) letters.add(opt.originalKey)
     })
     return Array.from(letters).sort().join('')
   }
+
+  const toOriginalAnswer = (displayAnswer: string): string =>
+    originalAnswerOf(current, displayAnswer)
 
   const correctDisplayLetters = currentOptions
     .filter((o) => isCorrectOption(o))
@@ -1008,6 +1099,12 @@ function PracticeSession({
   // ---------- 结算 ----------
   if (finished) {
     const accuracy = stats.done ? Math.round((stats.correct / stats.done) * 100) : 0
+    const wrongCount = Math.max(0, stats.done - stats.correct)
+    const viewedCount = queue.filter(
+      (q) => outcomes[q.id] === undefined && runs[q.id]?.phase === 'revealed',
+    ).length
+    const skippedCount = Math.max(0, queue.length - stats.done - viewedCount)
+    const reciteViewed = queue.filter((q) => visited[q.id]).length
     return (
       <div className="page">
         <div className="page-head">
@@ -1018,22 +1115,42 @@ function PracticeSession({
         </div>
         <div className="card result-card">
           <div className="result-score">
-            <span className="result-num">{recite ? queue.length : accuracy}</span>
-            <span className="result-unit">{recite ? '题已浏览' : '%'}</span>
+            <span className="result-num">{recite ? reciteViewed : accuracy}</span>
+            <span className="result-unit">{recite ? `/ ${queue.length} 题已看` : '%'}</span>
           </div>
-          {!recite && (
+          {!recite ? (
             <p className="result-line">
-              答对 {stats.correct} 题 · 共 {stats.done} 题
+              答对 {stats.correct} 题 · 答错 {wrongCount} 题
+              {viewedCount ? ` · 看过答案 ${viewedCount} 题` : ''}
+              {skippedCount ? ` · 未答 ${skippedCount} 题` : ''}
+            </p>
+          ) : (
+            <p className="result-line">
+              共 {queue.length} 题 · 已看 {reciteViewed} 题
             </p>
           )}
+          <p className="muted small">用时 {formatClockDuration(sessionSeconds)}</p>
           <div className="result-actions">
+            {savedRecordId && (
+              <button className="btn btn-primary" onClick={() => onViewRecord?.(savedRecordId)}>
+                查看答题情况
+              </button>
+            )}
             <button className="btn btn-soft" onClick={onRestart}>
               再来一轮
             </button>
-            <button className="btn btn-primary" onClick={onExit}>
+            <button className="btn btn-ghost" onClick={onExit}>
               返回题库
             </button>
           </div>
+          {!recite && wrongCount > 0 && savedRecordId && (
+            <button
+              className="link-btn result-wrong-link"
+              onClick={() => onViewRecord?.(savedRecordId, 'wrong')}
+            >
+              直接查看错题（{wrongCount}）
+            </button>
+          )}
         </div>
       </div>
     )
@@ -1044,40 +1161,40 @@ function PracticeSession({
     const answerShown = !hideAnswer
     return (
       <div className={practicePageClass} {...swipeRootProps}>
-        <div className="page-head practice-head">
-          <button className="btn btn-ghost" onClick={exitPractice}>
-            <ArrowLeft size={16} /> 退出
+        <div className="page-head practice-head quiz-head">
+          <button
+            type="button"
+            className="btn btn-ghost practice-exit-btn"
+            onClick={exitPractice}
+            aria-label="退出背题"
+            title="退出"
+          >
+            <ArrowLeft size={18} />
           </button>
-          <h1>
-            <button
-              type="button"
-              className="practice-title-btn"
-              onClick={() => setInfoOpen(true)}
-              aria-label="查看背题概览与答题设置"
-              aria-haspopup="dialog"
-              aria-expanded={infoOpen}
-            >
-              背题模式
-            </button>
-          </h1>
-          <div className="practice-head-actions">
-            <button
-              type="button"
-              className="counter counter-btn"
-              onClick={() => setOverviewOpen(true)}
-              aria-label="打开答题卡"
-            >
-              {index + 1} / {queue.length}
-            </button>
-          </div>
           <div className="mode-switch">
-            <button onClick={() => switchView('answer')}>
+            <button type="button" onClick={() => handleModeClick('answer')}>
               <PenLine size={14} /> 答题
             </button>
-            <button className="active" onClick={() => switchView('recite')}>
+            <button
+              type="button"
+              className="active"
+              onClick={() => handleModeClick('recite')}
+              aria-haspopup="dialog"
+              aria-expanded={infoOpen}
+              aria-label="背题：查看背题概览与答题设置"
+              title="查看背题概览与答题设置"
+            >
               <BookOpen size={14} /> 背题
             </button>
           </div>
+          <button
+            type="button"
+            className="counter counter-btn"
+            onClick={() => setOverviewOpen(true)}
+            aria-label="打开答题卡"
+          >
+            {index + 1} / {queue.length}
+          </button>
         </div>
         <Progress value={((index + 1) / queue.length) * 100} />
         {renderDeck(
@@ -1175,7 +1292,7 @@ function PracticeSession({
           onClose={() => setInfoOpen(false)}
           mode="recite"
           seconds={sessionSeconds}
-          prefs={{ instantJudge, autoNextOnCorrect, hapticsEnabled, swipeDistance }}
+          prefs={{ instantJudge, autoNextOnCorrect, hapticsEnabled, focusMode }}
           onChangePrefs={onUpdateSettings}
         />
       </div>
@@ -1185,58 +1302,40 @@ function PracticeSession({
   // ---------- 答题模式 ----------
   return (
     <div className={practicePageClass} {...swipeRootProps}>
-      <div className="page-head practice-head">
-        <button className="btn btn-ghost" onClick={exitPractice}>
-          <ArrowLeft size={16} /> 退出
+      <div className="page-head practice-head quiz-head">
+        <button
+          type="button"
+          className="btn btn-ghost practice-exit-btn"
+          onClick={exitPractice}
+          aria-label="退出答题"
+          title="退出"
+        >
+          <ArrowLeft size={18} />
         </button>
-        <h1>
+        <div className="mode-switch">
           <button
             type="button"
-            className="practice-title-btn"
-            onClick={() => setInfoOpen(true)}
-            aria-label="查看练习概览与答题设置"
+            className="active"
+            onClick={() => handleModeClick('answer')}
             aria-haspopup="dialog"
             aria-expanded={infoOpen}
+            aria-label="答题：查看练习概览与答题设置"
+            title="查看练习概览与答题设置"
           >
-            答题练习
-          </button>
-        </h1>
-        <div className="practice-head-actions">
-          <div className="practice-meta">
-            <button
-              type="button"
-              className="counter counter-btn"
-              onClick={() => setOverviewOpen(true)}
-              aria-label="打开答题卡"
-            >
-              {index + 1} / {queue.length} · 正确 {stats.correct}
-            </button>
-            <div className="question-nav">
-              <button
-                disabled={index === 0}
-                onClick={() => switchQuestion('prev')}
-                aria-label="上一题"
-              >
-                <ChevronLeft size={17} />
-              </button>
-              <button
-                disabled={index + 1 >= queue.length}
-                onClick={() => switchQuestion('next')}
-                aria-label="下一题"
-              >
-                <ChevronRight size={17} />
-              </button>
-            </div>
-          </div>
-        </div>
-        <div className="mode-switch">
-          <button className="active" onClick={() => switchView('answer')}>
             <PenLine size={14} /> 答题
           </button>
-          <button onClick={() => switchView('recite')}>
+          <button type="button" onClick={() => handleModeClick('recite')}>
             <BookOpen size={14} /> 背题
           </button>
         </div>
+        <button
+          type="button"
+          className="counter counter-btn"
+          onClick={() => setOverviewOpen(true)}
+          aria-label="打开答题卡"
+        >
+          {index + 1} / {queue.length} · 正确 {stats.correct}
+        </button>
       </div>
       <Progress value={((index + 1) / queue.length) * 100} />
 
@@ -1474,7 +1573,7 @@ function PracticeSession({
         onClose={() => setInfoOpen(false)}
         mode="answer"
         seconds={sessionSeconds}
-        prefs={{ instantJudge, autoNextOnCorrect, hapticsEnabled, swipeDistance }}
+        prefs={{ instantJudge, autoNextOnCorrect, hapticsEnabled, focusMode }}
         onChangePrefs={onUpdateSettings}
       />
     </div>

@@ -20,7 +20,16 @@ import {
   Trash2,
   Vibrate,
 } from 'lucide-react'
-import type { AnswerRecord, AppSettings, Bank, Folder, PracticeProgress, SwipeDistance, ThemeMode } from '../types'
+import type {
+  AnswerRecord,
+  AppSettings,
+  Bank,
+  Folder,
+  PracticeProgress,
+  PracticeRecord,
+  SwipeDistance,
+  ThemeMode,
+} from '../types'
 import { SWIPE_DISTANCE_OPTIONS, swipeThresholdPx } from '../lib/swipe'
 import { buildBackup, downloadBackup } from '../lib/backup'
 import { clearAllData } from '../storage'
@@ -38,6 +47,7 @@ interface Props {
   folders: Folder[]
   progress: Record<string, PracticeProgress>
   history: AnswerRecord[]
+  records: PracticeRecord[]
   theme: ThemeMode
   resolvedTheme: 'light' | 'dark'
   onSave: (settings: AppSettings) => void
@@ -127,6 +137,7 @@ export function SettingsPage({
   folders,
   progress,
   history,
+  records,
   theme,
   resolvedTheme,
   onSave,
@@ -263,11 +274,18 @@ export function SettingsPage({
       toast('请至少选择一个题库', 'err')
       return
     }
-    const backup = buildBackup(banks, folders, progress, history, {
-      bankIds: ids,
-      includeProgress: exportRecords,
-      includeHistory: exportRecords,
-    })
+    const backup = buildBackup(
+      banks,
+      folders,
+      progress,
+      history,
+      {
+        bankIds: ids,
+        includeProgress: exportRecords,
+        includeHistory: exportRecords,
+      },
+      records,
+    )
     downloadBackup(backup)
     setExportOpen(false)
     toast(`已导出 ${ids.length} 个题库`, 'ok')
@@ -560,7 +578,7 @@ export function SettingsPage({
             </li>
             <li>
               <ShieldCheck size={15} />
-              导出时可勾选需要备份的题库，可选择是否带上答题记录；备份不包含 Token。
+              导出时可勾选需要备份的题库，可选择是否带上答题记录与练习记录；备份不包含 Token。
             </li>
             <li>
               <DatabaseZap size={15} />
@@ -660,8 +678,10 @@ export function SettingsPage({
         <div className="pick-toggles">
           <div className="pref-row">
             <div className="pref-text">
-              <strong>答题记录</strong>
-              <p className="muted small">各题库的答题记录（当前进度与逐次作答，可选），不打开只导出题库和题目</p>
+              <strong>答题记录与练习记录</strong>
+              <p className="muted small">
+                各题库的答题记录（当前进度、逐次作答与每轮练习记录，可选），不打开只导出题库和题目
+              </p>
             </div>
             <button
               type="button"

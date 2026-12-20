@@ -1,0 +1,104 @@
+import { ArrowLeft, ChevronRight, Eye, PenLine, Timer } from 'lucide-react'
+import type { Bank, PracticeRecord, RecordFilter } from '../types'
+import { formatShortDateTime } from '../lib/utils'
+import { formatClockDuration } from '../lib/study'
+import {
+  RECORD_MODE_LABEL,
+  recordConfigText,
+  recordCounts,
+  recordShortSummary,
+} from '../lib/records'
+
+interface Props {
+  bank: Bank
+  records: PracticeRecord[]
+  onOpenRecord: (record: PracticeRecord, filter?: RecordFilter) => void
+  onBack: () => void
+}
+
+export function BankRecordsPage({ bank, records, onOpenRecord, onBack }: Props) {
+  const bankRecords = records
+    .filter((record) => record.bankId === bank.id)
+    .slice()
+    .sort((a, b) => b.finishedAt - a.finishedAt)
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <button className="btn btn-ghost" onClick={onBack}>
+          <ArrowLeft size={16} /> 返回题库
+        </button>
+        <h1>练习记录</h1>
+        <span className="muted small bank-head-name">{bank.name}</span>
+      </div>
+
+      <div className="section-title-row">
+        <h2>全部记录</h2>
+        <span className="muted small">
+          {bankRecords.length
+            ? `共 ${bankRecords.length} 轮 · 点击任一记录查看答题情况`
+            : '点进练习就会留下记录'}
+        </span>
+      </div>
+
+      {bankRecords.length === 0 ? (
+        <div className="card record-empty">还没有练习记录，去开始一次练习吧。</div>
+      ) : (
+        <div className="record-list">
+          {bankRecords.map((record) => {
+            const counts = recordCounts(record)
+            const wrongCount = record.mode === 'recite' ? 0 : counts.wrong
+            return (
+              <div
+                key={record.id}
+                className="card record-row"
+                role="button"
+                tabIndex={0}
+                onClick={() => onOpenRecord(record)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onOpenRecord(record)
+                  }
+                }}
+              >
+                <span className={`record-mode-badge record-mode-${record.mode}`}>
+                  {record.mode === 'answer' ? (
+                    <PenLine size={13} />
+                  ) : record.mode === 'recite' ? (
+                    <Eye size={13} />
+                  ) : (
+                    <Timer size={13} />
+                  )}
+                  {RECORD_MODE_LABEL[record.mode]}
+                </span>
+                <span className="record-row-main">
+                  <span className="record-row-title">{recordShortSummary(record)}</span>
+                  <span className="record-row-sub muted small">
+                    {formatShortDateTime(record.finishedAt)} · 用时{' '}
+                    {formatClockDuration(record.duration)} · {recordConfigText(record)}
+                  </span>
+                </span>
+                <span className="record-row-side">
+                  {wrongCount > 0 && (
+                    <button
+                      type="button"
+                      className="badge badge-wrong record-wrong-btn"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onOpenRecord(record, 'wrong')
+                      }}
+                    >
+                      错题 {wrongCount}
+                    </button>
+                  )}
+                  <ChevronRight size={16} className="record-chevron" aria-hidden="true" />
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

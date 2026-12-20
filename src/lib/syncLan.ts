@@ -1,4 +1,4 @@
-import type { AnswerRecord, Bank, Folder, PracticeProgress } from '../types'
+import type { AnswerRecord, Bank, Folder, PracticeProgress, PracticeRecord } from '../types'
 import type { MergeSummary } from './backup'
 import type { Platform } from './update'
 import { detectPlatform, PLATFORM_LABEL } from './update'
@@ -66,6 +66,7 @@ export interface SyncApplyResult {
   folders: Folder[]
   progress: Record<string, PracticeProgress>
   history: AnswerRecord[]
+  records: PracticeRecord[]
 }
 
 type ToastKind = 'ok' | 'err' | 'info'
@@ -206,7 +207,8 @@ export class SyncSession {
     folders: Folder[]
     progress: Record<string, PracticeProgress>
     history: AnswerRecord[]
-  } = { banks: [], folders: [], progress: {}, history: [] }
+    records: PracticeRecord[]
+  } = { banks: [], folders: [], progress: {}, history: [], records: [] }
   /** 本次局域网导入的目标文件夹与所选题库 id（导入完成后给新题库补 folderId） */
   private importBankIds: string[] = []
   private importFolderId: string | null = null
@@ -256,6 +258,7 @@ export class SyncSession {
     folders: Folder[]
     progress: Record<string, PracticeProgress>
     history: AnswerRecord[]
+    records: PracticeRecord[]
   }): void {
     this.data = data
   }
@@ -907,6 +910,7 @@ export class SyncSession {
         folders: this.data.folders,
         progress: this.data.progress,
         history: this.data.history,
+        records: this.data.records,
       }),
       {
         onLinkState: (state, detail) => this.handleLinkState(role, state, detail),
@@ -941,6 +945,7 @@ export class SyncSession {
             folders: result.folders,
             progress: result.progress,
             history: result.history,
+            records: result.records,
           })
           this.patch({
             importing: false,

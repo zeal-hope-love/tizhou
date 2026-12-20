@@ -9,10 +9,9 @@ import {
 import {
   ArrowDownToLine,
   BookOpen,
-  Info,
   PanelLeftClose,
   PanelLeftOpen,
-  Settings as SettingsIcon,
+  UserRound,
 } from 'lucide-react'
 import type {
   AnswerRecord,
@@ -21,8 +20,11 @@ import type {
   Folder,
   PracticeConfig,
   PracticeProgress,
+  PracticeRecord,
+  PracticeRecordDraft,
   PracticeSessionState,
   QuestionDraft,
+  RecordFilter,
   View,
 } from './types'
 import {
@@ -30,24 +32,30 @@ import {
   loadFolders,
   loadHistory,
   loadProgress,
+  loadRecords,
   loadSettings,
   saveBanks,
   saveFolders,
   saveHistory,
   saveProgress,
+  saveRecords,
   saveSettings,
 } from './storage'
 import { applyResultsToBank, uid } from './lib/utils'
 import { mergeBackup, parseBackup } from './lib/backup'
 import { BanksPage } from './pages/BanksPage'
 import { BankDetailPage } from './pages/BankDetailPage'
+import { BankRecordsPage } from './pages/BankRecordsPage'
+import { BankQuestionsPage } from './pages/BankQuestionsPage'
 import { ImportPage } from './pages/ImportPage'
 import { PracticePage } from './pages/PracticePage'
 import { ExamPage } from './pages/ExamPage'
+import { RecordDetailPage } from './pages/RecordDetailPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { SyncPage } from './pages/SyncPage'
 import { SyncSessionProvider } from './components/SyncSessionProvider'
 import { AboutPage } from './pages/AboutPage'
+import { MePage } from './pages/MePage'
 import { WelcomeIntro } from './components/WelcomeIntro'
 import {
   agentBankSummary,
@@ -129,6 +137,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(loadSettings)
   const [progress, setProgress] = useState<Record<string, PracticeProgress>>(loadProgress)
   const [answerHistory, setAnswerHistory] = useState<AnswerRecord[]>(loadHistory)
+  const [practiceRecords, setPracticeRecords] = useState<PracticeRecord[]>(loadRecords)
   const [view, setView] = useState<View>({ name: 'banks' })
   const [theme, setTheme] = useState<ThemeMode>(loadTheme)
   const [systemDark, setSystemDark] = useState<boolean>(prefersDark)
@@ -148,8 +157,13 @@ export function App() {
 
   const secondaryView =
     view.name === 'bank' ||
+    view.name === 'bankRecords' ||
+    view.name === 'bankQuestions' ||
     view.name === 'practice' ||
+    view.name === 'record' ||
     view.name === 'sync' ||
+    view.name === 'settings' ||
+    view.name === 'about' ||
     (view.name === 'import' && Boolean(view.bankId))
 
   // 把页面切换写入浏览器历史，让浏览器/系统返回键可以回到上一页
@@ -293,6 +307,10 @@ export function App() {
     answerHistoryRef.current = answerHistory
     saveHistory(answerHistory)
   }, [answerHistory])
+
+  useEffect(() => {
+    saveRecords(practiceRecords)
+  }, [practiceRecords])
 
   // 桌面端按设置启停本地 Agent 接口；网页与鸿蒙没有这个能力
   useEffect(() => {
@@ -487,6 +505,7 @@ export function App() {
         setBanks(next)
         saveBanks(next)
         clearProgress(bankId)
+        setPracticeRecords((prev) => prev.filter((r) => r.bankId !== bankId))
         return { deleted: true, bankId, bankName: bank.name, remaining: next.length }
       },
     })
@@ -549,6 +568,41 @@ export function App() {
     })
   }
 
+  /** 每完成一轮答题 / 背题 / 模拟考试保存一条记录，同一题库最多保留 60 条 */
+  const savePracticeRecord = (
+    bankId: string,
+    draft: PracticeRecordDraft,
+    recordId?: string,
+  ): string => {
+    if (recordId) {
+      setPracticeRecords((prev) =>
+        prev.map((r) => (r.id === recordId ? { ...draft, id: recordId, bankId } : r)),
+      )
+      return recordId
+    }
+    const record: PracticeRecord = { ...draft, id: uid(), bankId }
+    setPracticeRecords((prev) => {
+      const next = [record, ...prev]
+      const forBank = next.filter((r) => r.bankId === bankId)
+      if (forBank.length <= 60) return next
+      const drop = new Set(forBank.slice(60).map((r) => r.id))
+      return next.filter((r) => !drop.has(r.id))
+    })
+    return record.id
+  }
+
+  const deletePracticeRecord = (recordId: string) => {
+    setPracticeRecords((prev) => prev.filter((r) => r.id !== recordId))
+  }
+
+  const deleteBankRecords = (bankId: string) => {
+    setPracticeRecords((prev) => prev.filter((r) => r.bankId !== bankId))
+  }
+
+  const openRecord = (bankId: string, recordId: string, filter?: RecordFilter) => {
+    setView({ name: 'record', bankId, recordId, ...(filter ? { filter } : {}) })
+  }
+
   const resumePractice = (bank: Bank) => {
     const saved = progress[bank.id]
     if (!saved) return
@@ -583,27 +637,46 @@ export function App() {
     folders: Folder[]
     progress: Record<string, PracticeProgress>
     history: AnswerRecord[]
+    records?: PracticeRecord[]
   }) => {
     setBanks(result.banks)
     setFolders(result.folders)
     setProgress(result.progress)
     setAnswerHistory(result.history)
+    if (result.records) setPracticeRecords(result.records)
   }
 
   // 导入页拖入备份 JSON：按 ID 合并题库、文件夹与答题记录
   const restoreBackupText = (text: string) => {
     const backup = parseBackup(text)
-    const merged = mergeBackup(banks, folders, progress, answerHistory, backup)
+    const merged = mergeBackup(
+      banks,
+      folders,
+      progress,
+      answerHistory,
+      backup,
+      {},
+      practiceRecords,
+    )
     setBanks(merged.banks)
     setFolders(merged.folders)
     setProgress(merged.progress)
     setAnswerHistory(merged.history)
-    const { addedBanks, mergedBanks, addedQuestions, progressUpdated, historyAdded } =
-      merged.summary
+    setPracticeRecords(merged.records)
+    const {
+      addedBanks,
+      mergedBanks,
+      addedQuestions,
+      progressUpdated,
+      historyAdded,
+      recordsAdded,
+    } = merged.summary
     toast(
       `备份已恢复：新增 ${addedBanks} 个题库，合并 ${mergedBanks} 个，新增 ${addedQuestions} 题${
         progressUpdated ? `，更新 ${progressUpdated} 条进度` : ''
-      }${historyAdded ? `，导入 ${historyAdded} 条答题记录` : ''}`,
+      }${historyAdded ? `，导入 ${historyAdded} 条答题记录` : ''}${
+        recordsAdded ? `，导入 ${recordsAdded} 条练习记录` : ''
+      }`,
       'ok',
     )
     setView({ name: 'banks' })
@@ -746,6 +819,15 @@ export function App() {
     )
   }
 
+  const renameBank = (id: string, name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    setBanks((prev) =>
+      prev.map((b) => (b.id === id ? { ...b, name: trimmed, updatedAt: Date.now() } : b)),
+    )
+    toast('题库已重命名', 'ok')
+  }
+
   const appendToBank = (bankId: string, questions: ImportedQuestion[]) => {
     setBanks((prev) =>
       prev.map((b) =>
@@ -765,6 +847,7 @@ export function App() {
   const deleteBank = (bankId: string) => {
     setBanks((prev) => prev.filter((b) => b.id !== bankId))
     clearProgress(bankId)
+    deleteBankRecords(bankId)
     setView({ name: 'banks' })
     toast('题库已删除', 'ok')
   }
@@ -774,18 +857,36 @@ export function App() {
   }
 
   const activeBank =
-    view.name === 'bank' || view.name === 'import' || view.name === 'practice'
+    view.name === 'bank' ||
+    view.name === 'bankRecords' ||
+    view.name === 'bankQuestions' ||
+    view.name === 'import' ||
+    view.name === 'practice' ||
+    view.name === 'record'
       ? banks.find((b) => b.id === view.bankId)
       : undefined
 
   useEffect(() => {
     if (
-      (view.name === 'bank' || view.name === 'practice') &&
+      (view.name === 'bank' ||
+        view.name === 'practice' ||
+        view.name === 'bankRecords' ||
+        view.name === 'bankQuestions') &&
       !banks.some((b) => b.id === view.bankId)
     ) {
       setView({ name: 'banks' })
     }
   }, [banks, view])
+
+  useEffect(() => {
+    if (view.name === 'record' && !practiceRecords.some((r) => r.id === view.recordId)) {
+      if (banks.some((b) => b.id === view.bankId)) {
+        setView({ name: 'bank', bankId: view.bankId })
+      } else {
+        setView({ name: 'banks' })
+      }
+    }
+  }, [banks, practiceRecords, view])
 
   let page: ReactNode = null
 
@@ -801,6 +902,8 @@ export function App() {
         onRenameFolder={renameFolder}
         onDeleteFolder={deleteFolder}
         onMoveBank={moveBank}
+        onRenameBank={renameBank}
+        onDeleteBank={deleteBank}
       />
     )
   } else if (view.name === 'bank' && activeBank) {
@@ -808,13 +911,38 @@ export function App() {
       <BankDetailPage
         bank={activeBank}
         progress={progress[activeBank.id]}
+        records={practiceRecords
+          .filter((r) => r.bankId === activeBank.id)
+          .sort((a, b) => b.finishedAt - a.finishedAt)}
+        onOpenRecord={(record, filter) => openRecord(activeBank.id, record.id, filter)}
+        onOpenRecords={() => setView({ name: 'bankRecords', bankId: activeBank.id })}
+        onOpenQuestions={() => setView({ name: 'bankQuestions', bankId: activeBank.id })}
         onBack={() => setView({ name: 'banks' })}
         onStart={(config) => startPractice(activeBank.id, config)}
         onResume={() => resumePractice(activeBank)}
         onClearProgress={() => clearProgress(activeBank.id)}
-        onImportAppend={() => setView({ name: 'import', bankId: activeBank.id })}
         onUpdateBank={updateBank}
         onDeleteBank={() => deleteBank(activeBank.id)}
+      />
+    )
+  } else if (view.name === 'bankRecords' && activeBank) {
+    page = (
+      <BankRecordsPage
+        bank={activeBank}
+        records={practiceRecords
+          .filter((r) => r.bankId === activeBank.id)
+          .sort((a, b) => b.finishedAt - a.finishedAt)}
+        onOpenRecord={(record, filter) => openRecord(activeBank.id, record.id, filter)}
+        onBack={() => setView({ name: 'bank', bankId: activeBank.id })}
+      />
+    )
+  } else if (view.name === 'bankQuestions' && activeBank) {
+    page = (
+      <BankQuestionsPage
+        bank={activeBank}
+        onBack={() => setView({ name: 'bank', bankId: activeBank.id })}
+        onImportAppend={() => setView({ name: 'import', bankId: activeBank.id })}
+        onUpdateBank={updateBank}
       />
     )
   } else if (view.name === 'import') {
@@ -846,6 +974,10 @@ export function App() {
           onExit={() => setView({ name: 'bank', bankId: activeBank.id })}
           onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
           onApplyResults={(results) => applyResults(activeBank.id, results, 'exam')}
+          onRecord={(draft, recordId) => savePracticeRecord(activeBank.id, draft, recordId)}
+          onViewRecord={(recordId, filter) =>
+            openRecord(activeBank.id, recordId, filter)
+          }
           onProgress={(queueIds, index, answers, remainingSeconds) =>
             recordProgress(activeBank.id, view.config, 'exam', queueIds, index, {
               answers,
@@ -863,10 +995,15 @@ export function App() {
           autoNextOnCorrect={settings.autoNextOnCorrect === true}
           swipeDistance={settings.swipeDistance}
           hapticsEnabled={settings.hapticsEnabled !== false}
+          focusMode={settings.focusMode === true}
           config={view.config}
           initial={view.resume}
           onExit={() => setView({ name: 'bank', bankId: activeBank.id })}
           onApplyResults={(results, mode) => applyResults(activeBank.id, results, mode)}
+          onRecord={(draft, recordId) => savePracticeRecord(activeBank.id, draft, recordId)}
+          onViewRecord={(recordId, filter) =>
+            openRecord(activeBank.id, recordId, filter)
+          }
           onProgress={(mode, queueIds, index, practice) =>
             recordProgress(activeBank.id, view.config, mode, queueIds, index, { practice })
           }
@@ -875,6 +1012,33 @@ export function App() {
         />
       )
     }
+  } else if (view.name === 'record' && activeBank) {
+    const record = practiceRecords.find((r) => r.id === view.recordId)
+    if (record) {
+      page = (
+        <RecordDetailPage
+          bank={activeBank}
+          record={record}
+          initialFilter={view.filter}
+          onBack={() => setView({ name: 'bank', bankId: activeBank.id })}
+          onPracticeAgain={() =>
+            startPractice(activeBank.id, { ...record.config, mode: record.mode })
+          }
+          onDelete={() => {
+            deletePracticeRecord(record.id)
+            setView({ name: 'bank', bankId: activeBank.id })
+          }}
+        />
+      )
+    }
+  } else if (view.name === 'me') {
+    page = (
+      <MePage
+        banks={banks}
+        onOpenSettings={() => setView({ name: 'settings' })}
+        onOpenAbout={() => setView({ name: 'about' })}
+      />
+    )
   } else if (view.name === 'settings') {
     page = (
       <SettingsPage
@@ -883,12 +1047,13 @@ export function App() {
         folders={folders}
         progress={progress}
         history={answerHistory}
+        records={practiceRecords}
         theme={theme}
         resolvedTheme={resolvedTheme}
         onSave={setSettings}
         onThemeChange={setTheme}
         onOpenSync={() => setView({ name: 'sync' })}
-        onBack={() => setView({ name: 'banks' })}
+        onBack={() => setView({ name: 'me' })}
       />
     )
   } else if (view.name === 'sync') {
@@ -898,23 +1063,25 @@ export function App() {
   } else if (view.name === 'about') {
     page = (
       <AboutPage
-        banks={banks}
-        onBack={() => setView({ name: 'banks' })}
+        onBack={() => setView({ name: 'me' })}
         onShowIntro={() => setIntroOpen(true)}
       />
     )
   }
 
   const banksActive =
-    view.name === 'banks' || view.name === 'bank' || view.name === 'practice'
-  const activeTab =
-    view.name === 'settings' || view.name === 'sync'
-      ? 2
-      : view.name === 'about'
-        ? 3
-        : view.name === 'import'
-          ? 1
-          : 0
+    view.name === 'banks' ||
+    view.name === 'bank' ||
+    view.name === 'bankRecords' ||
+    view.name === 'bankQuestions' ||
+    view.name === 'practice' ||
+    view.name === 'record'
+  const meActive =
+    view.name === 'me' ||
+    view.name === 'settings' ||
+    view.name === 'sync' ||
+    view.name === 'about'
+  const activeTab = meActive ? 2 : view.name === 'import' ? 1 : 0
 
   const sidebarCollapsed = sidebar.collapsed || (secondaryView && !secondaryExpanded)
   const sidebarWidth = sidebarCollapsed ? SIDEBAR_COLLAPSED : sidebar.width
@@ -928,6 +1095,7 @@ export function App() {
       folders={folders}
       progress={progress}
       history={answerHistory}
+      records={practiceRecords}
       onApply={applyMergedData}
     >
       <div
@@ -972,31 +1140,16 @@ export function App() {
             <span className="nav-text">导入</span>
           </button>
           <button
-            className={`nav-item${view.name === 'settings' || view.name === 'sync' ? ' active' : ''}`}
-            onClick={() => setView({ name: 'settings' })}
-            title={sidebarCollapsed ? '设置' : undefined}
+            className={`nav-item${meActive ? ' active' : ''}`}
+            onClick={() => setView({ name: 'me' })}
+            title={sidebarCollapsed ? '我的' : undefined}
           >
-            <SettingsIcon size={18} />
-            <span className="nav-text">设置</span>
-          </button>
-          <button
-            className={`nav-item nav-about-mobile${view.name === 'about' ? ' active' : ''}`}
-            onClick={() => setView({ name: 'about' })}
-          >
-            <Info size={18} />
-            <span className="nav-text">关于</span>
+            <UserRound size={18} />
+            <span className="nav-text">我的</span>
           </button>
         </nav>
 
         <div className="sidebar-bottom">
-          <button
-            className={`nav-item${view.name === 'about' ? ' active' : ''}`}
-            onClick={() => setView({ name: 'about' })}
-            title={sidebarCollapsed ? '关于' : undefined}
-          >
-            <Info size={18} />
-            <span className="nav-text">关于</span>
-          </button>
           <button
             className="sidebar-toggle"
             onClick={toggleSidebar}

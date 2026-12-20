@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { AnswerRecord, Bank, Folder, PracticeProgress } from '../types'
+import type { AnswerRecord, Bank, Folder, PracticeProgress, PracticeRecord } from '../types'
 import { lanSupported } from '../lib/lan'
 import { SyncSession, type SyncApplyResult, type SyncSessionState } from '../lib/syncLan'
 import { Modal } from './Modal'
@@ -19,6 +19,7 @@ interface ProviderProps {
   folders: Folder[]
   progress: Record<string, PracticeProgress>
   history: AnswerRecord[]
+  records: PracticeRecord[]
   onApply: (result: SyncApplyResult) => void
   children: ReactNode
 }
@@ -52,6 +53,7 @@ export function SyncSessionProvider({
   folders,
   progress,
   history,
+  records,
   onApply,
   children,
 }: ProviderProps) {
@@ -72,8 +74,8 @@ export function SyncSessionProvider({
     [engine, onApply, toast, onEnabledChange],
   )
   useEffect(() => {
-    engine.setData({ banks, folders, progress, history })
-  }, [engine, banks, folders, progress, history])
+    engine.setData({ banks, folders, progress, history, records })
+  }, [engine, banks, folders, progress, history, records])
   useEffect(() => engine.setEnabled(enabled), [engine, enabled])
   useEffect(() => () => engine.dispose(), [engine])
 

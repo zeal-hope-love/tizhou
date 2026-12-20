@@ -1,11 +1,21 @@
-import type { AnswerRecord, AppSettings, Bank, Folder, PracticeProgress, Question } from './types'
+import type {
+  AnswerRecord,
+  AppSettings,
+  Bank,
+  Folder,
+  PracticeProgress,
+  PracticeRecord,
+  Question,
+} from './types'
 import { createDemoBank } from './data/demo'
+import { normalizePracticeRecord } from './lib/records'
 
 const BANKS_KEY = 'tizhou.banks.v1'
 const SETTINGS_KEY = 'tizhou.settings.v1'
 const PROGRESS_KEY = 'tizhou.progress.v1'
 const FOLDERS_KEY = 'tizhou.folders.v1'
 const HISTORY_KEY = 'tizhou.history.v1'
+const RECORDS_KEY = 'tizhou.records.v1'
 
 export const DEFAULT_SETTINGS: AppSettings = {
   agentEnabled: true,
@@ -187,10 +197,33 @@ export function saveHistory(history: AnswerRecord[]): void {
   }
 }
 
+export function loadRecords(): PracticeRecord[] {
+  try {
+    const raw = localStorage.getItem(RECORDS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown[]
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .map((item) => normalizePracticeRecord(item))
+      .filter((record): record is PracticeRecord => Boolean(record))
+  } catch {
+    return []
+  }
+}
+
+export function saveRecords(records: PracticeRecord[]): void {
+  try {
+    localStorage.setItem(RECORDS_KEY, JSON.stringify(records))
+  } catch {
+    // ignore
+  }
+}
+
 export function clearAllData(): void {
   localStorage.removeItem(BANKS_KEY)
   localStorage.removeItem(SETTINGS_KEY)
   localStorage.removeItem(PROGRESS_KEY)
   localStorage.removeItem(FOLDERS_KEY)
   localStorage.removeItem(HISTORY_KEY)
+  localStorage.removeItem(RECORDS_KEY)
 }

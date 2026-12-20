@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Check, X } from 'lucide-react'
 
 export type OverviewStatus = 'correct' | 'wrong' | 'answered' | 'unanswered'
@@ -36,7 +36,7 @@ interface Props {
   title?: string
   current: number
   total: number
-  stats: OverviewStat[]
+  stats?: OverviewStat[]
   /** 答题 / 考试：在答题卡顶部展示正确率；背题不传 */
   accuracy?: OverviewAccuracy
   items: OverviewItem[]
@@ -50,7 +50,7 @@ export function QuestionOverviewSheet({
   title = '答题卡',
   current,
   total,
-  stats,
+  stats = [],
   accuracy,
   items,
   hint,
@@ -64,12 +64,41 @@ export function QuestionOverviewSheet({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
+  // 半屏弹窗打开时锁住页面滚动，避免滑动穿透到后面的内容
+  useEffect(() => {
+    if (!open) return
+    const prevBody = document.body.style.overflow
+    const prevHtml = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevBody
+      document.documentElement.style.overflow = prevHtml
+    }
+  }, [open])
+
+  const gridRef = useRef<HTMLDivElement>(null)
+
+  // 打开答题卡时把当前题滚到网格可视区域的中间，避免每次都从开头往下找
+  useLayoutEffect(() => {
+    if (!open) return
+    const grid = gridRef.current
+    if (!grid) return
+    const cell = grid.querySelector<HTMLElement>('.answer-sheet-cell-current')
+    if (!cell) return
+    const gridRect = grid.getBoundingClientRect()
+    const cellRect = cell.getBoundingClientRect()
+    const center = cellRect.top - gridRect.top + grid.scrollTop + cellRect.height / 2
+    const maxScroll = Math.max(0, grid.scrollHeight - grid.clientHeight)
+    grid.scrollTop = Math.max(0, Math.min(maxScroll, Math.round(center - grid.clientHeight / 2)))
+  }, [open, current, total])
+
   if (!open) return null
 
   return (
     <div
       className="answer-sheet-backdrop"
-      onMouseDown={(e) => {
+      onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
     >
@@ -113,18 +142,20 @@ export function QuestionOverviewSheet({
             </div>
           </div>
         )}
-        <div className="answer-sheet-stats">
-          {stats.map((stat) => (
-            <div
-              key={stat.label}
-              className={`answer-sheet-stat${stat.tone === 'ok' ? ' answer-sheet-stat-ok' : ''}${stat.tone === 'err' ? ' answer-sheet-stat-err' : ''}`}
-            >
-              <strong>{stat.value}</strong>
-              <span>{stat.label}</span>
-            </div>
-          ))}
-        </div>
-        <div className="answer-sheet-grid" role="list">
+        {stats.length > 0 && (
+          <div className="answer-sheet-stats">
+            {stats.map((stat) => (
+              <div
+                key={stat.label}
+                className={`answer-sheet-stat${stat.tone === 'ok' ? ' answer-sheet-stat-ok' : ''}${stat.tone === 'err' ? ' answer-sheet-stat-err' : ''}`}
+              >
+                <strong>{stat.value}</strong>
+                <span>{stat.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="answer-sheet-grid" role="list" ref={gridRef}>
           {items.map((item) => (
             <button
               key={item.label}

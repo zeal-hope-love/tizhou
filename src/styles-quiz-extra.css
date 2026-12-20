@@ -1,0 +1,35 @@
+/* 答题/背题/考试顶栏的补充样式（在 styles.css 之后加载） */
+
+/* 考试顶栏：返回图标 → 时间（可点开考试概览） → 答题卡 → 交卷 */
+.exam-quiz-head .timer-btn {
+  margin-left: auto;
+  padding: 0 10px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .exam-quiz-head .timer-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+}
+.practice-head.quiz-head.exam-quiz-head > .counter-btn {
+  margin-left: 0;
+}
+.exam-quiz-head .exam-submit-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+.exam-stage {
+  margin-top: 4px;
+}
+
+/* 半屏弹窗：避免滚动穿透 */
+.answer-sheet-backdrop {
+  overscroll-behavior: contain;
+}

@@ -1,0 +1,48 @@
+/* 设置页手机端排版补充（在 styles.css 之后加载）：
+   外观三档、左右滑动切题三档在窄屏也保持一行三列。 */
+
+@media (max-width: 520px) {
+  .theme-options.theme-options-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .theme-options-3 .theme-option {
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 9px 4px;
+    font-size: 12px;
+    line-height: 1.25;
+    text-align: center;
+  }
+
+  .theme-options-3 .theme-option > span {
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 560px) {
+  .swipe-levels {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .swipe-level {
+    min-width: 0;
+    padding: 8px 8px;
+    gap: 2px;
+  }
+
+  .swipe-level strong {
+    font-size: 13px;
+  }
+
+  .swipe-level span {
+    font-size: 10.5px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+}

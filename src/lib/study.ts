@@ -44,9 +44,9 @@ export function useStudyTimer(): void {
   }, [])
 }
 
-/** 本次练习 / 考试已进行的秒数：从进入页面开始，仅在页面可见时累计 */
-export function useSessionSeconds(): number {
-  const [seconds, setSeconds] = useState(0)
+/** 本次练习 / 考试已进行的秒数：从进入页面开始，仅在页面可见时累计；可传入继续练习时的已有秒数 */
+export function useSessionSeconds(initialSeconds = 0): number {
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.floor(initialSeconds)))
   useEffect(() => {
     let last = Date.now()
     const tick = () => {

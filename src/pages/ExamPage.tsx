@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react'
-import {
-  ArrowLeft,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  X,
-} from 'lucide-react'
-import type { AppSettings, Bank, PracticeConfig, Question, SwipeDistance } from '../types'
-import { answerDisplay, gradeAnswer, shuffle, truncate, TYPE_LABEL } from '../lib/utils'
+import { ArrowLeft, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react'
+import type {
+  AppSettings,
+  Bank,
+  PracticeConfig,
+  PracticeRecordDraft,
+  PracticeRecordItem,
+  Question,
+  RecordFilter,
+  SwipeDistance,
+} from '../types'
+import { gradeAnswer, shuffle, TYPE_LABEL } from '../lib/utils'
 import { swipeThresholdPx } from '../lib/swipe'
 import { useSessionSeconds, useStudyTimer } from '../lib/study'
-import { TypeBadge, AIBadge, EmptyState } from '../components/ui'
+import { TypeBadge, EmptyState } from '../components/ui'
 import { Modal } from '../components/Modal'
 import { QuestionOverviewSheet } from '../components/QuestionOverviewSheet'
 import { PracticeInfoSheet } from '../components/PracticeInfoSheet'
@@ -33,6 +35,10 @@ interface Props {
   /** 在考试概览弹窗里修改答题偏好：写入全局设置并即时生效 */
   onUpdateSettings: (patch: Partial<AppSettings>) => void
   onApplyResults: (results: { id: string; correct: boolean; userAnswer?: string }[]) => void
+  /** 进入考试即创建记录，作答中持续更新；返回记录 id 用于「查看答题情况」 */
+  onRecord: (draft: PracticeRecordDraft, recordId?: string) => string
+  /** 打开本轮考试的答题情况页 */
+  onViewRecord?: (recordId: string, filter?: RecordFilter) => void
   onProgress?: (
     queueIds: string[],
     index: number,
@@ -54,10 +60,6 @@ function formatTime(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
-function displayUserAnswer(q: Question, user: string): string {
-  return answerDisplay({ type: q.type, options: q.options, answer: user })
-}
-
 export function ExamPage(props: Props) {
   const [session, setSession] = useState(0)
   return <ExamSession key={session} {...props} onRestart={() => setSession((s) => s + 1)} />
@@ -72,6 +74,8 @@ function ExamSession({
   onExit,
   onUpdateSettings,
   onApplyResults,
+  onRecord,
+  onViewRecord,
   onProgress,
   onFinish,
   onRestart,
@@ -107,6 +111,8 @@ function ExamSession({
     return config.examMinutes > 0 ? config.examMinutes * 60 : 0
   })
   const [results, setResults] = useState<ExamItem[] | null>(null)
+  const [savedRecordId, setSavedRecordId] = useState<string | null>(null)
+  const recordIdRef = useRef<string | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false)
   const [overviewOpen, setOverviewOpen] = useState(false)
@@ -120,10 +126,6 @@ function ExamSession({
   const current = queue[index]
   const answeredCount = queue.filter((q) => (answers[q.id] ?? '').trim()).length
   const unanswered = queue.length - answeredCount
-  const examCorrectCount = queue.filter(
-    (q) => (answers[q.id] ?? '').trim() && gradeAnswer(q, answers[q.id] ?? ''),
-  ).length
-  const examWrongCount = answeredCount - examCorrectCount
 
   const saveProgress = useCallback(() => {
     if (submittedRef.current || results || !queue.length) return
@@ -157,6 +159,46 @@ function ExamSession({
     return () => window.removeEventListener('pagehide', handler)
   }, [saveProgress])
 
+  const buildExamRecordDraft = (): PracticeRecordDraft => {
+    const recordItems: PracticeRecordItem[] = queue.map((q, i) => {
+      const user = answers[q.id] ?? ''
+      const correct = Boolean(user.trim()) && gradeAnswer(q, user)
+      return {
+        questionId: q.id,
+        number: i + 1,
+        status: correct ? 'correct' : user.trim() ? 'wrong' : 'skipped',
+        userAnswer: user,
+      }
+    })
+    const usedSeconds =
+      config.examMinutes > 0 ? Math.max(0, config.examMinutes * 60 - remaining) : sessionSeconds
+    const now = Date.now()
+    return {
+      mode: 'exam',
+      startedAt: now - usedSeconds * 1000,
+      finishedAt: now,
+      duration: usedSeconds,
+      config: { ...config, mode: 'exam' },
+      items: recordItems,
+    }
+  }
+
+  // 一进入考试就生成一条记录（不用等交卷）；作答过程中持续更新
+  useEffect(() => {
+    if (recordIdRef.current) return
+    const id = onRecord(buildExamRecordDraft())
+    recordIdRef.current = id
+    setSavedRecordId(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const id = recordIdRef.current
+    if (!id || submittedRef.current || results) return
+    onRecord(buildExamRecordDraft(), id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answers, index, remaining])
+
   const doSubmit = useCallback(() => {
     if (submittedRef.current) return
     submittedRef.current = true
@@ -165,10 +207,41 @@ function ExamSession({
       return { q, user, correct: q.answer ? gradeAnswer(q, user) : false }
     })
     onApplyResults(items.map((i) => ({ id: i.q.id, correct: i.correct, userAnswer: i.user })))
+    const usedSeconds =
+      config.examMinutes > 0 ? Math.max(0, config.examMinutes * 60 - remaining) : sessionSeconds
+    const recordItems: PracticeRecordItem[] = items.map((item, i) => ({
+      questionId: item.q.id,
+      number: i + 1,
+      status: item.correct ? 'correct' : item.user.trim() ? 'wrong' : 'skipped',
+      userAnswer: item.user,
+    }))
+    const finishedAt = Date.now()
+    const savedId = onRecord(
+      {
+        mode: 'exam',
+        startedAt: finishedAt - usedSeconds * 1000,
+        finishedAt,
+        duration: usedSeconds,
+        config: { ...config, mode: 'exam' },
+        items: recordItems,
+      },
+      recordIdRef.current ?? undefined,
+    )
+    recordIdRef.current = savedId
+    setSavedRecordId(savedId)
     setResults(items)
     setConfirmOpen(false)
     onFinish?.()
-  }, [answers, onApplyResults, onFinish, queue])
+  }, [
+    answers,
+    config,
+    onApplyResults,
+    onFinish,
+    onRecord,
+    queue,
+    remaining,
+    sessionSeconds,
+  ])
 
   useEffect(() => {
     if (!config.examMinutes || results) return
@@ -257,8 +330,11 @@ function ExamSession({
   if (results) {
     const total = results.length
     const correctCount = results.filter((r) => r.correct).length
+    const skippedCount = results.filter((r) => !r.user.trim()).length
+    const wrongCount = Math.max(0, total - correctCount - skippedCount)
     const score = total ? Math.round((correctCount / total) * 100) : 0
-    const usedSeconds = config.examMinutes > 0 ? config.examMinutes * 60 - remaining : 0
+    const usedSeconds =
+      config.examMinutes > 0 ? config.examMinutes * 60 - remaining : sessionSeconds
     return (
       <div className="page">
         <div className="page-head">
@@ -279,60 +355,46 @@ function ExamSession({
             <p>
               答对 <strong>{correctCount}</strong> / {total} 题
             </p>
-            {config.examMinutes > 0 && <p className="muted">用时 {formatTime(usedSeconds)}</p>}
+            <p className="muted">
+              用时 {formatTime(usedSeconds)}
+              {wrongCount ? ` · 错题 ${wrongCount} 道` : ''}
+              {skippedCount ? ` · 未答 ${skippedCount} 道` : ''}
+            </p>
             <div className="result-actions">
+              {savedRecordId && (
+                <button className="btn btn-primary" onClick={() => onViewRecord?.(savedRecordId)}>
+                  查看答题情况
+                </button>
+              )}
               <button className="btn btn-soft" onClick={onRestart}>
                 再考一次
               </button>
-              <button className="btn btn-primary" onClick={onExit}>
+              <button className="btn btn-ghost" onClick={onExit}>
                 返回题库
               </button>
             </div>
           </div>
         </div>
 
-        <p className="footnote">填空题与简答题按文本匹配判分，可能不够精确，请重点查看解析。</p>
+        {(wrongCount > 0 || skippedCount > 0) && savedRecordId && (
+          <button
+            className="card exam-wrong-card"
+            onClick={() => onViewRecord?.(savedRecordId, wrongCount > 0 ? 'wrong' : 'skipped')}
+          >
+            <span className="exam-wrong-icon">
+              <X size={18} />
+            </span>
+            <span className="exam-wrong-text">
+              <strong>
+                错题 {wrongCount} 道{skippedCount ? ` · 未答 ${skippedCount} 道` : ''}
+              </strong>
+              <span className="muted small">点进去逐题查看你的答案、正确答案与解析</span>
+            </span>
+            <ChevronRight size={18} />
+          </button>
+        )}
 
-        <div className="result-list">
-          {results.map((item, i) => (
-            <div className="card result-item" key={item.q.id}>
-              <div className="result-item-head">
-                <span className={`result-icon ${item.correct ? 'ok' : 'err'}`}>
-                  {item.correct ? <Check size={16} /> : <X size={16} />}
-                </span>
-                <span className="draft-index">{i + 1}</span>
-                <TypeBadge type={item.q.type} />
-                {item.q.aiGenerated && <AIBadge compact />}
-                {!item.user.trim() && <span className="badge badge-missing">未作答</span>}
-              </div>
-              <p className="draft-stem">{truncate(item.q.stem, 160)}</p>
-              <div className="result-answers">
-                <p>
-                  <span className="label">你的答案</span>
-                  <span className={item.correct ? 'text-ok' : 'text-err'}>
-                    {item.user.trim() ? displayUserAnswer(item.q, item.user) : '未作答'}
-                  </span>
-                </p>
-                <p>
-                  <span className="label">正确答案</span>
-                  <span>{answerDisplay(item.q)}</span>
-                </p>
-              </div>
-              {item.q.explanation && (
-                <p className="result-explanation">
-                  <span className="label">解析</span>
-                  {item.q.explanation}
-                </p>
-              )}
-              {item.q.tip && (
-                <p className="result-explanation">
-                  <span className="label">记忆技巧</span>
-                  {item.q.tip}
-                </p>
-              )}
-            </div>
-          ))}
-        </div>
+        <p className="footnote">填空题与简答题按文本匹配判分，可能不够精确，请重点查看解析。</p>
       </div>
     )
   }
@@ -342,46 +404,48 @@ function ExamSession({
 
   return (
     <div className="page">
-      <div className="page-head practice-head">
+      <div className="page-head practice-head quiz-head exam-quiz-head">
         <button
-          className="btn btn-ghost"
+          type="button"
+          className="btn btn-ghost practice-exit-btn"
           onClick={() => {
             if (answeredCount > 0) setExitConfirmOpen(true)
             else onExit()
           }}
+          aria-label="退出考试"
+          title="退出"
         >
-          <ArrowLeft size={16} /> 退出
+          <ArrowLeft size={18} />
         </button>
-        <h1>
-          <button
-            type="button"
-            className="practice-title-btn"
-            onClick={() => setInfoOpen(true)}
-            aria-label="查看考试概览与答题设置"
-            aria-haspopup="dialog"
-            aria-expanded={infoOpen}
-          >
-            模拟考试
-          </button>
-        </h1>
-        <div className="exam-head-right">
-          {config.examMinutes > 0 ? (
-            <span className={`timer${remaining <= 60 ? ' timer-warn' : ''}`}>
-              <Clock size={15} /> {formatTime(remaining)}
-            </span>
-          ) : (
-            <span className="timer">
-              <Clock size={15} /> 不限时
-            </span>
-          )}
-          <button className="btn btn-primary btn-sm" onClick={() => setConfirmOpen(true)}>
-            交卷
-          </button>
-        </div>
+        <button
+          type="button"
+          className={`timer timer-btn${config.examMinutes > 0 && remaining <= 60 ? ' timer-warn' : ''}`}
+          onClick={() => setInfoOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={infoOpen}
+          aria-label="查看考试概览与答题设置"
+          title="查看考试概览与答题设置"
+        >
+          <Clock size={15} /> {config.examMinutes > 0 ? formatTime(remaining) : '不限时'}
+        </button>
+        <button
+          type="button"
+          className="counter counter-btn"
+          onClick={() => setOverviewOpen(true)}
+          aria-label="打开答题卡"
+        >
+          {index + 1} / {queue.length}
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm exam-submit-btn"
+          onClick={() => setConfirmOpen(true)}
+        >
+          交卷
+        </button>
       </div>
 
-      <div className="exam-layout">
-        <div>
+      <div className="exam-stage">
           <div
             className="card question-card"
             key={current.id}
@@ -390,14 +454,6 @@ function ExamSession({
             onTouchCancel={handleTouchCancel}
           >
             <div className="question-meta">
-              <button
-                type="button"
-                className="counter counter-btn"
-                onClick={() => setOverviewOpen(true)}
-                aria-label="打开答题卡"
-              >
-                第 {index + 1} / {queue.length} 题
-              </button>
               <TypeBadge type={current.type} />
               <span className="muted ml-auto">{examTypes}</span>
             </div>
@@ -468,30 +524,6 @@ function ExamSession({
               </button>
             </div>
           </div>
-        </div>
-
-        <aside className="card exam-nav">
-          <h4>答题卡</h4>
-          <p className="muted small">
-            已答 {answeredCount} / {queue.length}
-          </p>
-          <div className="nav-grid">
-            {queue.map((q, i) => (
-              <button
-                key={q.id}
-                className={`nav-cell${i === index ? ' current' : ''}${
-                  (answers[q.id] ?? '').trim() ? ' answered' : ''
-                }`}
-                onClick={() => setIndex(i)}
-              >
-                {i + 1}
-              </button>
-            ))}
-          </div>
-          <button className="btn btn-primary btn-block" onClick={() => setConfirmOpen(true)}>
-            交卷
-          </button>
-        </aside>
       </div>
 
       <Modal
@@ -540,17 +572,6 @@ function ExamSession({
         title="答题卡"
         current={index + 1}
         total={queue.length}
-        accuracy={{
-          value: answeredCount ? Math.round((examCorrectCount / answeredCount) * 100) : null,
-          hint: answeredCount ? `答对 ${examCorrectCount} / 已答 ${answeredCount}` : '暂无作答',
-        }}
-        stats={[
-          { label: '共', value: queue.length },
-          { label: '已答', value: answeredCount },
-          { label: '答对', value: examCorrectCount, tone: 'ok' },
-          { label: '答错', value: examWrongCount, tone: 'err' },
-          { label: '未答', value: unanswered },
-        ]}
         items={queue.map((q, i) => {
           const answered = (answers[q.id] ?? '').trim()
           return {
@@ -577,7 +598,7 @@ function ExamSession({
           instantJudge: settings.instantJudge !== false,
           autoNextOnCorrect: settings.autoNextOnCorrect === true,
           hapticsEnabled: settings.hapticsEnabled !== false,
-          swipeDistance,
+          focusMode: settings.focusMode === true,
         }}
         onChangePrefs={onUpdateSettings}
       />
