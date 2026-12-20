@@ -25,25 +25,9 @@
   border-radius: var(--radius-sm);
   font-size: 13px;
 }
-.exam-stage {
-  margin-top: 4px;
-}
-
 /* 半屏弹窗：避免滚动穿透 */
 .answer-sheet-backdrop {
   overscroll-behavior: contain;
 }
 
-/* 考试切题：与答题页一致的轻推进动画 */
-.exam-stage.q-jump-next {
-  animation: question-deck-jump-next 0.24s cubic-bezier(0.22, 0.8, 0.28, 1);
-}
-.exam-stage.q-jump-prev {
-  animation: question-deck-jump-prev 0.24s cubic-bezier(0.22, 0.8, 0.28, 1);
-}
-@media (prefers-reduced-motion: reduce) {
-  .exam-stage.q-jump-next,
-  .exam-stage.q-jump-prev {
-    animation: none;
-  }
-}
+/* 考试切题复用 styles.css 的 .question-deck 轨道（与答题页一致），这里不再单独定义动画 */

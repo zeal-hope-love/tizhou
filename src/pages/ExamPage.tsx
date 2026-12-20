@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type TransitionEvent as ReactTransitionEvent,
+} from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react'
 import type {
   AppSettings,
@@ -60,6 +70,75 @@ function formatTime(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
+const SLIDE_GAP = 12
+const SLIDE_DURATION = 320
+const REVERT_DURATION = 260
+const AXIS_LOCK = 10
+
+type SlidingDirection = 'next' | 'prev'
+type MotionKind = 'snap' | 'revert'
+type PendingMotion =
+  | { type: 'step'; target: number }
+  | { type: 'revert'; baseHeight: number }
+
+interface DragState {
+  pointerId: number | null
+  startX: number
+  startY: number
+  mode: 'idle' | 'pending' | 'horizontal' | 'vertical'
+  baseHeight: number
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+/** 越界时给手指一个逐渐变紧的阻力，而不是硬停住。 */
+function rubberBand(dx: number, limit: number): number {
+  if (!dx) return 0
+  const sign = dx < 0 ? -1 : 1
+  const x = Math.abs(dx)
+  return sign * limit * (1 - 1 / (1 + (x * 0.55) / limit))
+}
+
+/** 相邻题目的静态预览卡：拖动时紧接着当前题出现，不能作答，也不显示答案。 */
+function ExamPreviewCard({ question: q }: { question: Question }) {
+  return (
+    <div
+      className="card question-card question-preview"
+      aria-hidden="true"
+      style={{ pointerEvents: 'none' }}
+    >
+      <div className="question-meta">
+        <TypeBadge type={q.type} />
+      </div>
+      <p className="question-stem">{q.stem}</p>
+      {q.type === 'single' || q.type === 'multiple' ? (
+        <div className="option-stack">
+          {q.options.map((o) => (
+            <div key={o.key} className="option-btn">
+              <span className="option-key">{o.key}</span>
+              <span className="option-text">{o.text}</span>
+            </div>
+          ))}
+        </div>
+      ) : q.type === 'judge' ? (
+        <div className="judge-row">
+          {['对', '错'].map((v) => (
+            <div key={v} className="judge-btn">
+              {v}
+            </div>
+          ))}
+        </div>
+      ) : q.type === 'fill' ? (
+        <input className="answer-input" placeholder="填写答案" readOnly tabIndex={-1} />
+      ) : (
+        <textarea className="answer-input" rows={4} placeholder="写下你的答案" readOnly tabIndex={-1} />
+      )}
+    </div>
+  )
+}
+
 export function ExamPage(props: Props) {
   const [session, setSession] = useState(0)
   return <ExamSession key={session} {...props} onRestart={() => setSession((s) => s + 1)} />
@@ -111,13 +190,32 @@ function ExamSession({
     return config.examMinutes > 0 ? config.examMinutes * 60 : 0
   })
   const [results, setResults] = useState<ExamItem[] | null>(null)
-  const [jumpDir, setJumpDir] = useState<'next' | 'prev' | null>(null)
+  const [jumpDir, setJumpDir] = useState<SlidingDirection | null>(null)
   const [savedRecordId, setSavedRecordId] = useState<string | null>(null)
   const recordIdRef = useRef<string | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false)
   const [overviewOpen, setOverviewOpen] = useState(false)
   const [infoOpen, setInfoOpen] = useState(false)
+  // 切题是一条可拖动的横向卡片轨道：dragX 跟手，index 在动画落位后才更新
+  const [dragX, setDragX] = useState(0)
+  const [dragging, setDragging] = useState(false)
+  const [transitioning, setTransitioning] = useState<MotionKind | null>(null)
+  const [deckWidth, setDeckWidth] = useState(0)
+  const [deckHeight, setDeckHeight] = useState<number | null>(null)
+  const dragRef = useRef<DragState>({
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    mode: 'idle',
+    baseHeight: 0,
+  })
+  const pendingRef = useRef<PendingMotion | null>(null)
+  const finishTimer = useRef<number | null>(null)
+  const suppressClick = useRef(false)
+  const deckRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const slideStep = deckWidth + SLIDE_GAP
   const submittedRef = useRef(false)
   const onProgressRef = useRef(onProgress)
   onProgressRef.current = onProgress
@@ -262,6 +360,45 @@ function ExamSession({
     window.scrollTo(0, 0)
   }, [index])
 
+  useLayoutEffect(() => {
+    const el = deckRef.current
+    if (!el) return
+    const sync = () => setDeckWidth(el.clientWidth)
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [queue.length, results])
+
+  // 轨道高度跟着当前题的实际高度走，避免相邻题比当前题高时把下方内容顶开
+  useLayoutEffect(() => {
+    const card = deckRef.current?.querySelector<HTMLElement>(
+      `[data-slide-index="${index}"] .question-card`,
+    )
+    if (!card) return
+    const apply = () => {
+      if (dragRef.current.mode === 'horizontal' || pendingRef.current) return
+      const height = card.getBoundingClientRect().height
+      setDeckHeight((prev) => (prev !== null && Math.abs(prev - height) < 0.5 ? prev : height))
+    }
+    apply()
+    const observer = new ResizeObserver(apply)
+    observer.observe(card)
+    return () => observer.disconnect()
+  }, [index, queue.length, results])
+
+  useEffect(() => {
+    if (!jumpDir) return
+    const timer = window.setTimeout(() => setJumpDir(null), 280)
+    return () => window.clearTimeout(timer)
+  }, [jumpDir])
+
+  useEffect(() => {
+    return () => {
+      if (finishTimer.current !== null) window.clearTimeout(finishTimer.current)
+    }
+  }, [])
+
   if (!queue.length) {
     return (
       <div className="page">
@@ -284,10 +421,274 @@ function ExamSession({
     )
   }
 
-  const goTo = (target: number) => {
-    if (target === index || target < 0 || target >= queue.length) return
+  const cardHeightAt = (target: number): number | null => {
+    const card = deckRef.current?.querySelector<HTMLElement>(
+      `[data-slide-index="${target}"] .question-card`,
+    )
+    return card ? card.getBoundingClientRect().height : null
+  }
+
+  const clearFinishTimer = () => {
+    if (finishTimer.current !== null) {
+      window.clearTimeout(finishTimer.current)
+      finishTimer.current = null
+    }
+  }
+
+  const finishMotion = () => {
+    const pending = pendingRef.current
+    if (!pending) return
+    pendingRef.current = null
+    clearFinishTimer()
+    if (pending.type === 'step') {
+      setIndex(pending.target)
+      setDragX(0)
+    } else {
+      setDeckHeight(pending.baseHeight)
+      setDragX(0)
+    }
+    setTransitioning(null)
+  }
+
+  const prefersReducedMotion = () => {
+    try {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    } catch {
+      return false
+    }
+  }
+
+  const scheduleFinish = (kind: MotionKind) => {
+    clearFinishTimer()
+    if (prefersReducedMotion()) {
+      finishTimer.current = window.setTimeout(finishMotion, 0)
+      return
+    }
+    finishTimer.current = window.setTimeout(
+      finishMotion,
+      kind === 'revert' ? REVERT_DURATION + 80 : SLIDE_DURATION + 80,
+    )
+  }
+
+  /** 把轨道滑到相邻的 target，落位后再切换当前题。 */
+  const startStep = (target: number) => {
+    if (transitioning || pendingRef.current || dragRef.current.mode === 'horizontal') return false
+    if (target < 0 || target >= queue.length || target === index) return false
+    if (!slideStep) return false
+    const targetHeight = cardHeightAt(target)
+    pendingRef.current = { type: 'step', target }
+    setDragging(false)
+    setTransitioning('snap')
+    if (targetHeight !== null) setDeckHeight(targetHeight)
+    setDragX(-(target - index) * slideStep)
+    scheduleFinish('snap')
+    return true
+  }
+
+  const switchQuestion = (dir: SlidingDirection) => {
+    if (transitioning || pendingRef.current || dragRef.current.mode === 'horizontal') return
+    if (dir === 'prev' && index === 0) return
+    if (dir === 'next' && index + 1 >= queue.length) return
+    startStep(index + (dir === 'next' ? 1 : -1))
+  }
+
+  const jumpTo = (target: number) => {
+    setOverviewOpen(false)
+    if (target === index || transitioning || pendingRef.current) return
+    if (dragRef.current.mode === 'horizontal') return
+    if (Math.abs(target - index) === 1) {
+      startStep(target)
+      return
+    }
     setJumpDir(target > index ? 'next' : 'prev')
     setIndex(target)
+    setDragX(0)
+  }
+
+  const resetDrag = () => {
+    dragRef.current = { pointerId: null, startX: 0, startY: 0, mode: 'idle', baseHeight: 0 }
+  }
+
+  const revertDrag = (baseHeight: number) => {
+    pendingRef.current = { type: 'revert', baseHeight }
+    setDragging(false)
+    setTransitioning('revert')
+    setDeckHeight(baseHeight)
+    setDragX(0)
+    scheduleFinish('revert')
+  }
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (transitioning || pendingRef.current) return
+    if (overviewOpen || infoOpen || confirmOpen || exitConfirmOpen) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (dragRef.current.pointerId !== null) return
+    const target = e.target as HTMLElement
+    if (target.closest('input, textarea, select, [contenteditable="true"], [data-no-swipe]')) return
+    // 选项、判断题按钮和卡片里的操作按钮都可以起手滑动；页面其它按钮保留点击。
+    const control = target.closest('button, a, [role="button"], label')
+    if (control && !control.closest('.question-deck')) return
+    suppressClick.current = false
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      mode: 'pending',
+      baseHeight: deckRef.current?.getBoundingClientRect().height ?? deckHeight ?? 0,
+    }
+  }
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (drag.pointerId !== e.pointerId) return
+    if (drag.mode === 'idle' || drag.mode === 'vertical') return
+    const dx = e.clientX - drag.startX
+    const dy = e.clientY - drag.startY
+    if (drag.mode === 'pending') {
+      const absX = Math.abs(dx)
+      const absY = Math.abs(dy)
+      if (absX < AXIS_LOCK && absY < AXIS_LOCK) return
+      // 先等一个明确方向：手指刚落下时的小幅抖动不算竖向滚动，仍可改判为横滑。
+      if (absY > absX * 1.25) {
+        drag.mode = 'vertical'
+        return
+      }
+      if (absX < absY * 1.25) return
+      drag.mode = 'horizontal'
+      setDragging(true)
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId)
+      } catch {
+        // 某些 WebView 不支持 pointer capture，事件冒泡仍然能工作
+      }
+    }
+    e.preventDefault()
+    const canNext = index + 1 < queue.length
+    const canPrev = index > 0
+    const next =
+      dx < 0 && !canNext
+        ? rubberBand(dx, slideStep * 0.22)
+        : dx > 0 && !canPrev
+          ? rubberBand(dx, slideStep * 0.22)
+          : clamp(dx, -slideStep, slideStep)
+    setDragX(next)
+
+    const targetIndex = next < 0 ? index + 1 : index - 1
+    const allowed = next < 0 ? canNext : next > 0 ? canPrev : false
+    const targetHeight = allowed ? cardHeightAt(targetIndex) : null
+    if (targetHeight !== null) {
+      const progress = clamp(Math.abs(next) / slideStep, 0, 1)
+      setDeckHeight(drag.baseHeight + (targetHeight - drag.baseHeight) * progress)
+    } else {
+      setDeckHeight(drag.baseHeight)
+    }
+  }
+
+  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (drag.pointerId !== e.pointerId) return
+    resetDrag()
+    if (drag.mode !== 'horizontal') return
+    suppressClick.current = true
+    window.setTimeout(() => {
+      suppressClick.current = false
+    }, 320)
+    const dx = e.clientX - drag.startX
+    const threshold = swipeThresholdPx(swipeDistance)
+    const canNext = index + 1 < queue.length
+    const canPrev = index > 0
+    const commitNext = dx <= -threshold && canNext
+    const commitPrev = dx >= threshold && canPrev
+    if (commitNext || commitPrev) {
+      startStep(index + (commitNext ? 1 : -1))
+    } else {
+      revertDrag(drag.baseHeight)
+    }
+  }
+
+  const handlePointerCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (drag.pointerId !== e.pointerId) return
+    resetDrag()
+    if (drag.mode === 'horizontal') {
+      suppressClick.current = true
+      window.setTimeout(() => {
+        suppressClick.current = false
+      }, 320)
+      revertDrag(drag.baseHeight)
+    }
+  }
+
+  const handleClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!suppressClick.current) return
+    suppressClick.current = false
+    e.preventDefault()
+    e.stopPropagation()
+  }
+
+  const handleTrackTransitionEnd = (e: ReactTransitionEvent<HTMLDivElement>) => {
+    if (e.target !== trackRef.current || e.propertyName !== 'transform') return
+    finishMotion()
+  }
+
+  const renderDeck = (currentCard: ReactNode) => {
+    const maxStart = Math.max(0, queue.length - 3)
+    const visibleStart = Math.min(Math.max(0, index - 1), maxStart)
+    const visibleCount = Math.min(3, queue.length - visibleStart)
+    const slot = index - visibleStart
+    const trackX = -slot * slideStep + dragX
+    const deckClass = [
+      'question-deck',
+      dragging ? 'is-dragging' : '',
+      transitioning === 'snap' ? 'is-snapping' : '',
+      transitioning === 'revert' ? 'is-reverting' : '',
+      jumpDir ? `q-jump-${jumpDir}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+
+    return (
+      <div
+        ref={deckRef}
+        className={deckClass}
+        style={{ height: deckHeight ?? undefined }}
+        onAnimationEnd={(event) => {
+          if (event.target === event.currentTarget) setJumpDir(null)
+        }}
+      >
+        <div
+          ref={trackRef}
+          className="question-deck-track"
+          style={{ gap: SLIDE_GAP, transform: `translate3d(${trackX}px, 0, 0)` }}
+          onTransitionEnd={handleTrackTransitionEnd}
+        >
+          {Array.from({ length: visibleCount }, (_, offset) => {
+            const i = visibleStart + offset
+            const q = queue[i]
+            return (
+              <div
+                key={q.id}
+                className="question-slide"
+                data-slide-index={i}
+                data-active={i === index || undefined}
+                aria-hidden={i !== index || undefined}
+              >
+                {i === index ? currentCard : <ExamPreviewCard question={q} />}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  const examPageClass = `page practice-page${dragging ? ' is-swiping' : ''}`
+  const swipeRootProps = {
+    onPointerDown: handlePointerDown,
+    onPointerMove: handlePointerMove,
+    onPointerUp: handlePointerUp,
+    onPointerCancel: handlePointerCancel,
+    onClickCapture: handleClickCapture,
   }
 
   const setAnswer = (qid: string, value: string) => {
@@ -300,37 +701,6 @@ function ExamSession({
     if (letters.has(key)) letters.delete(key)
     else letters.add(key)
     setAnswer(qid, Array.from(letters).sort().join(''))
-  }
-
-  const touchStart = useRef<{ x: number; y: number } | null>(null)
-
-  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement
-    if (target.closest('input, textarea, select')) {
-      touchStart.current = null
-      return
-    }
-    const t = e.touches[0]
-    touchStart.current = { x: t.clientX, y: t.clientY }
-  }
-
-  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
-    const start = touchStart.current
-    touchStart.current = null
-    if (!start) return
-    const t = e.changedTouches[0]
-    const dx = t.clientX - start.x
-    const dy = t.clientY - start.y
-    if (Math.abs(dx) < swipeThresholdPx(swipeDistance) || Math.abs(dx) < Math.abs(dy) * 1.4) return
-    if (dx < 0) {
-      if (index + 1 < queue.length) goTo(index + 1)
-    } else if (index > 0) {
-      goTo(index - 1)
-    }
-  }
-
-  const handleTouchCancel = () => {
-    touchStart.current = null
   }
 
   // ---------- 成绩页 ----------
@@ -410,7 +780,7 @@ function ExamSession({
   const examTypes = Array.from(new Set(queue.map((q) => TYPE_LABEL[q.type]))).join(' / ')
 
   return (
-    <div className="page">
+    <div className={examPageClass} {...swipeRootProps}>
       <div className="page-head practice-head quiz-head exam-quiz-head">
         <button
           type="button"
@@ -452,14 +822,8 @@ function ExamSession({
         </button>
       </div>
 
-      <div className={`exam-stage${jumpDir ? ` q-jump-${jumpDir}` : ''}`}>
-          <div
-            className="card question-card"
-            key={current.id}
-            onTouchStart={handleTouchStart}
-            onTouchEnd={handleTouchEnd}
-            onTouchCancel={handleTouchCancel}
-          >
+      {renderDeck(
+        <div className="card question-card">
             <div className="question-meta">
               <TypeBadge type={current.type} />
               <span className="muted ml-auto">{examTypes}</span>
@@ -518,20 +882,20 @@ function ExamSession({
               <button
                 className="btn btn-ghost"
                 disabled={index === 0}
-                onClick={() => goTo(index - 1)}
+                onClick={() => switchQuestion('prev')}
               >
                 <ChevronLeft size={16} /> 上一题
               </button>
               <button
                 className="btn btn-primary practice-next-btn"
                 disabled={index + 1 >= queue.length}
-                onClick={() => goTo(index + 1)}
+                onClick={() => switchQuestion('next')}
               >
                 下一题 <ChevronRight size={16} />
               </button>
             </div>
-          </div>
-      </div>
+        </div>,
+      )}
 
       <Modal
         open={confirmOpen}
@@ -589,10 +953,7 @@ function ExamSession({
                 : 'wrong'
               : 'unanswered',
             current: i === index,
-            onClick: () => {
-              setOverviewOpen(false)
-              goTo(i)
-            },
+            onClick: () => jumpTo(i),
           }
         })}
       />

@@ -83,6 +83,8 @@ interface Window {
   }
   tizhouHarmony?: {
     setTheme: (theme: 'light' | 'dark') => void
+    /** 同步“当前页面是否有上一级”：'1' 有，'0' 无；鸿蒙系统返回键据此决定层级回退还是双击退出 */
+    setBackAvailable?: (value: string) => void
     openExternal?: (url: string) => void
     vibrate?: (duration?: number) => void
     saveBackup?: (content: string, fileName: string) => void

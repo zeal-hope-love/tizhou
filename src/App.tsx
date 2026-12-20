@@ -228,6 +228,16 @@ export function App() {
     return () => window.removeEventListener('popstate', handlePopState)
   }, [])
 
+  // 鸿蒙原生壳的系统返回键：把“当前页面是否有上一级”同步给原生，
+  // 原生据此决定按页面层级回退还是走双击退出（不依赖 runJavaScript 的返回值）
+  useEffect(() => {
+    try {
+      window.tizhouHarmony?.setBackAvailable?.(getParentView(view) ? '1' : '0')
+    } catch {
+      // 旧版鸿蒙壳无此桥接方法时忽略
+    }
+  }, [view])
+
   // 鸿蒙原生壳的系统返回键：调用 window.__tizhouBack() 按页面层级回退
   useEffect(() => {
     const backHost = window as Window & { __tizhouBack?: () => boolean }
