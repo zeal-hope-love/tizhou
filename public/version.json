@@ -1,6 +1,6 @@
 {
-  "version": "1.5.3",
+  "version": "1.5.4",
   "publishedAt": "2026-12-23",
-  "notes": "1.5.3：Agent 活动支持识别「哪个客户端 + 哪个模型」——请求头新增 X-Tizhou-Model，X-Tizhou-Agent 也可写成「DSH/DeepSeek-V3.2」或「Codex（GPT-5.1）」自动拆分；「互联 → Agent 接口」的活动列表在 Agent 名称下方显示模型标签，详情页增加模型一行；引导语与 Skill 文档同步要求上报产品名与模型名，避免把会话名（如 lead）当成 Agent 名。",
+  "notes": "1.5.4：错题再练入口补齐——练习记录列表（题库详情页与「练习记录」页）每一行新增「再练」按钮，答题结果页与模拟考试结果页新增「错题再练 N」按钮；点一下即按本轮错题新开一条分支练习，记录里显示「错题再练 · 来自 …」。",
   "downloadUrl": "https://github.com/zeal-hope-love/tizhou/releases/latest"
 }

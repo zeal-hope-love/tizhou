@@ -9,7 +9,7 @@ import {
   type ReactNode,
   type TransitionEvent as ReactTransitionEvent,
 } from 'react'
-import { ArrowLeft, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, Clock, GitBranch, X } from 'lucide-react'
 import type {
   AppSettings,
   Bank,
@@ -49,6 +49,8 @@ interface Props {
   onRecord: (draft: PracticeRecordDraft, recordId?: string) => string
   /** 打开本轮考试的答题情况页 */
   onViewRecord?: (recordId: string, filter?: RecordFilter) => void
+  /** 直接把这轮错题再练一遍（新开一条答题分支记录） */
+  onWrongReplay?: (recordId: string) => void
   onProgress?: (
     queueIds: string[],
     index: number,
@@ -155,6 +157,7 @@ function ExamSession({
   onApplyResults,
   onRecord,
   onViewRecord,
+  onWrongReplay,
   onProgress,
   onFinish,
   onRestart,
@@ -768,6 +771,15 @@ function ExamSession({
               <span className="muted small">点进去逐题查看你的答案、正确答案与解析</span>
             </span>
             <ChevronRight size={18} />
+          </button>
+        )}
+
+        {wrongCount > 0 && savedRecordId && onWrongReplay && (
+          <button
+            className="btn btn-primary exam-replay-btn"
+            onClick={() => onWrongReplay(savedRecordId)}
+          >
+            <GitBranch size={15} /> 错题再练 {wrongCount}
           </button>
         )}
 

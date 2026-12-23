@@ -15,10 +15,12 @@ interface Props {
   bank: Bank
   records: PracticeRecord[]
   onOpenRecord: (record: PracticeRecord, filter?: RecordFilter) => void
+  /** 把这一轮的错题直接再练一遍（新开一条分支记录） */
+  onWrongReplay?: (record: PracticeRecord) => void
   onBack: () => void
 }
 
-export function BankRecordsPage({ bank, records, onOpenRecord, onBack }: Props) {
+export function BankRecordsPage({ bank, records, onOpenRecord, onWrongReplay, onBack }: Props) {
   const bankRecords = records
     .filter((record) => record.bankId === bank.id)
     .slice()
@@ -104,6 +106,20 @@ export function BankRecordsPage({ bank, records, onOpenRecord, onBack }: Props) 
                       }}
                     >
                       错题 {wrongCount}
+                    </button>
+                  )}
+                  {wrongCount > 0 && onWrongReplay && (
+                    <button
+                      type="button"
+                      className="record-replay-chip"
+                      title={`把这一轮的 ${wrongCount} 道错题再练一遍`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onWrongReplay(record)
+                      }}
+                    >
+                      <GitBranch size={12} aria-hidden="true" />
+                      再练
                     </button>
                   )}
                   <ChevronRight size={16} className="record-chevron" aria-hidden="true" />

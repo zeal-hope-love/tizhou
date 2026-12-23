@@ -25,6 +25,7 @@ import {
   RECORD_MODE_LABEL,
   isWrongReplay,
   recordBranchText,
+  recordCounts,
   recordShortSummary,
 } from '../lib/records'
 import { Modal } from '../components/Modal'
@@ -35,6 +36,8 @@ interface Props {
   /** 该题库的练习记录（按完成时间倒序） */
   records: PracticeRecord[]
   onOpenRecord: (record: PracticeRecord, filter?: RecordFilter) => void
+  /** 把这一轮的错题直接再练一遍（新开一条分支记录） */
+  onWrongReplay?: (record: PracticeRecord) => void
   onOpenRecords: () => void
   onOpenQuestions: () => void
   onBack: () => void
@@ -61,6 +64,7 @@ export function BankDetailPage({
   progress,
   records,
   onOpenRecord,
+  onWrongReplay,
   onOpenRecords,
   onOpenQuestions,
   onBack,
@@ -93,6 +97,8 @@ export function BankDetailPage({
     .sort((a, b) => b.finishedAt - a.finishedAt)
   const shownRecords = bankRecords.slice(0, 2)
   const recordById = new Map(records.map((record) => [record.id, record]))
+  const wrongCountOf = (record: PracticeRecord) =>
+    record.mode === 'recite' ? 0 : recordCounts(record).wrong
 
   const resumeTotal = progress
     ? progress.queueIds.filter((id) => bank.questions.some((q) => q.id === id)).length
@@ -347,6 +353,20 @@ export function BankDetailPage({
                     </span>
                   </span>
                   <span className="record-row-side">
+                    {wrongCountOf(record) > 0 && onWrongReplay && (
+                      <button
+                        type="button"
+                        className="record-replay-chip"
+                        title={`把这一轮的 ${wrongCountOf(record)} 道错题再练一遍`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onWrongReplay(record)
+                        }}
+                      >
+                        <GitBranch size={12} aria-hidden="true" />
+                        再练
+                      </button>
+                    )}
                     <ChevronRight size={16} className="record-chevron" aria-hidden="true" />
                   </span>
                 </div>

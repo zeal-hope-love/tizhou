@@ -1394,6 +1394,7 @@ export function App() {
           .filter((r) => r.bankId === activeBank.id)
           .sort((a, b) => b.finishedAt - a.finishedAt)}
         onOpenRecord={(record, filter) => openRecord(activeBank.id, record.id, filter)}
+        onWrongReplay={(record) => startWrongReplay(record)}
         onOpenRecords={() => setView({ name: 'bankRecords', bankId: activeBank.id })}
         onOpenQuestions={() => setView({ name: 'bankQuestions', bankId: activeBank.id })}
         onBack={() =>
@@ -1417,6 +1418,7 @@ export function App() {
         onOpenRecord={(record, filter) =>
           openRecord(activeBank.id, record.id, filter, 'bankRecords')
         }
+        onWrongReplay={(record) => startWrongReplay(record)}
         onBack={() => setView({ name: 'bank', bankId: activeBank.id })}
       />
     )
@@ -1469,6 +1471,10 @@ export function App() {
           onViewRecord={(recordId, filter) =>
             openRecord(activeBank.id, recordId, filter)
           }
+          onWrongReplay={(recordId) => {
+            const target = practiceRecords.find((r) => r.id === recordId)
+            if (target) startWrongReplay(target)
+          }}
           onProgress={(queueIds, index, answers, remainingSeconds) =>
             recordProgress(activeBank.id, view.config, 'exam', queueIds, index, {
               answers,
@@ -1498,6 +1504,10 @@ export function App() {
           onViewRecord={(recordId, filter) =>
             openRecord(activeBank.id, recordId, filter)
           }
+          onWrongReplay={(recordId) => {
+            const target = practiceRecords.find((r) => r.id === recordId)
+            if (target) startWrongReplay(target)
+          }}
           onProgress={(mode, queueIds, index, practice) =>
             recordProgress(activeBank.id, view.config, mode, queueIds, index, {
               practice,

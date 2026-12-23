@@ -17,6 +17,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  GitBranch,
   PenLine,
   X,
 } from 'lucide-react'
@@ -65,6 +66,8 @@ interface Props {
   onRecord: (draft: PracticeRecordDraft, recordId?: string) => string
   /** 打开本轮练习的答题情况页 */
   onViewRecord?: (recordId: string, filter?: RecordFilter) => void
+  /** 直接把这轮错题再练一遍（新开一条分支记录） */
+  onWrongReplay?: (recordId: string) => void
   onProgress?: (
     mode: 'answer' | 'recite',
     queueIds: string[],
@@ -313,6 +316,7 @@ function PracticeSession({
   onApplyResults,
   onRecord,
   onViewRecord,
+  onWrongReplay,
   onProgress,
   onFinish,
   onRestart,
@@ -1144,12 +1148,22 @@ function PracticeSession({
             </button>
           </div>
           {!recite && wrongCount > 0 && savedRecordId && (
-            <button
-              className="link-btn result-wrong-link"
-              onClick={() => onViewRecord?.(savedRecordId, 'wrong')}
-            >
-              直接查看错题（{wrongCount}）
-            </button>
+            <div className="result-wrong-actions">
+              {onWrongReplay && (
+                <button
+                  className="btn btn-primary result-replay-btn"
+                  onClick={() => onWrongReplay(savedRecordId)}
+                >
+                  <GitBranch size={15} /> 错题再练 {wrongCount}
+                </button>
+              )}
+              <button
+                className="link-btn result-wrong-link"
+                onClick={() => onViewRecord?.(savedRecordId, 'wrong')}
+              >
+                直接查看错题（{wrongCount}）
+              </button>
+            </div>
           )}
         </div>
       </div>
