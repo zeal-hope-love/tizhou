@@ -108,7 +108,7 @@ export function ConnectPage({ settings, banks, folders, onSave }: Props) {
 
   const agentPrompt =
     agent?.enabled && agent.url && agent.token
-      ? `你是 AI Agent。请通过题舟接口帮我管理题库：接口地址 ${agent.url}，请求头 Authorization: Bearer ${agent.token}。先 GET ${agent.url}/ping 确认连通，再 GET ${agent.url}/help 查看全部功能和用法。请求时请带上请求头 X-Tizhou-Agent: <你的名字>，方便在题舟的 Agent 活动里看到你。`
+      ? `你是 AI Agent。请通过题舟接口帮我管理题库：接口地址 ${agent.url}，请求头 Authorization: Bearer ${agent.token}。先 GET ${agent.url}/ping 确认连通，再 GET ${agent.url}/help 查看全部功能和用法。每个请求都请带上两个身份请求头：X-Tizhou-Agent: <你所属的 Agent 名称，如 DSH、Codex、Claude Code、Cursor>，X-Tizhou-Model: <你当前使用的模型名，如 DeepSeek-V3.2、GPT-5.1、Claude Sonnet 4.5>，这样题舟的 Agent 活动里能看到是谁、用什么模型在操作。`
       : ''
 
   return (

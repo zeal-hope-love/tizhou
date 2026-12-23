@@ -14,12 +14,37 @@ const ACTIVITY_MAX_EVENTS = 300
 const ACTIVITY_MAX_AGENTS = 30
 const ACTIVITY_SAVE_DELAY = 500
 const AGENT_NAME_HEADER = 'x-tizhou-agent'
+const AGENT_MODEL_HEADER = 'x-tizhou-model'
 const AGENT_NAME_MAX = 60
 const UNKNOWN_AGENT_NAME = '未知 Agent'
 
+/**
+ * 身份头归一化：
+ * - 只给 X-Tizhou-Agent 时，允许写成「DSH/DeepSeek-V3.2」「DSH（DeepSeek-V3.2）」或在同一条里带模型；
+ * - 单独给了 X-Tizhou-Model 时以它为准。
+ */
+function splitAgentIdentity(rawName, rawModel) {
+  let name = String(rawName || '').trim()
+  let model = String(rawModel || '').trim()
+  if (name && !model) {
+    const slash = name.match(/^(.+?)\s*[/|｜]\s*(.+)$/)
+    const paren = name.match(/^(.+?)\s*[（(]\s*(.+?)\s*[)）]$/)
+    const hit = slash || paren
+    if (hit) {
+      name = hit[1].trim()
+      model = hit[2].trim()
+    }
+  }
+  return {
+    name: name.slice(0, AGENT_NAME_MAX),
+    model: model.slice(0, AGENT_NAME_MAX),
+  }
+}
+
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'authorization, content-type, x-tizhou-token, x-tizhou-agent',
+  'access-control-allow-headers':
+    'authorization, content-type, x-tizhou-token, x-tizhou-agent, x-tizhou-model',
   'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
   'access-control-max-age': '86400',
 }
@@ -173,6 +198,7 @@ function createAgentServer({ userDataDir, getWindow, version }) {
             lastAction: typeof item.lastAction === 'string' ? item.lastAction : '',
           }
           if (typeof item.userAgent === 'string' && item.userAgent) record.userAgent = item.userAgent
+          if (typeof item.model === 'string' && item.model) record.model = item.model
           activityAgents.set(item.key, record)
         }
       }
@@ -186,6 +212,7 @@ function createAgentServer({ userDataDir, getWindow, version }) {
             at,
             agentKey: typeof item.agentKey === 'string' ? item.agentKey : '',
             agent: typeof item.agent === 'string' ? item.agent : UNKNOWN_AGENT_NAME,
+            ...(typeof item.model === 'string' && item.model ? { model: item.model } : {}),
             method: typeof item.method === 'string' ? item.method : '',
             path: typeof item.path === 'string' ? item.path : '',
             action: typeof item.action === 'string' ? item.action : '',
@@ -242,9 +269,12 @@ function createAgentServer({ userDataDir, getWindow, version }) {
     try {
       const now = Date.now()
       const rawHeader = req.headers[AGENT_NAME_HEADER]
-      const headerName = String(Array.isArray(rawHeader) ? rawHeader[0] || '' : rawHeader || '')
-        .trim()
-        .slice(0, AGENT_NAME_MAX)
+      const rawName = String(Array.isArray(rawHeader) ? rawHeader[0] || '' : rawHeader || '')
+      const rawModel = req.headers[AGENT_MODEL_HEADER]
+      const rawModelValue = String(Array.isArray(rawModel) ? rawModel[0] || '' : rawModel || '')
+      const identity = splitAgentIdentity(rawName, rawModelValue)
+      const headerName = identity.name
+      const headerModel = identity.model
       const userAgent = String(req.headers['user-agent'] || '').trim()
       const name = headerName || userAgent || UNKNOWN_AGENT_NAME
       const key = headerName ? 'name:' + headerName.toLowerCase() : 'ua:' + userAgent
@@ -255,6 +285,7 @@ function createAgentServer({ userDataDir, getWindow, version }) {
         at: now,
         agentKey: key,
         agent: name,
+        model: headerModel || undefined,
         method,
         path: pathname,
         action: describeAction(method, pathname),
@@ -282,6 +313,7 @@ function createAgentServer({ userDataDir, getWindow, version }) {
       }
       if (userAgent) agent.userAgent = userAgent
       agent.name = name
+      if (headerModel) agent.model = headerModel
       agent.lastAt = now
       agent.total += 1
       if (ok) agent.okCount += 1

@@ -37,7 +37,15 @@ Authorization: Bearer <TOKEN>
 Content-Type: application/json
 ```
 
-可选请求头 `X-Tizhou-Agent: <你的名字>`，题舟「互联 → Agent 接口 → Agent 活动」会显示是哪个 Agent 在操作。
+**身份请求头（每次请求都带，题舟「互联 → Agent 接口 → Agent 活动」据此显示是谁在用）**：
+
+```
+X-Tizhou-Agent: <Agent 名称>   # 用产品 / 框架名，例如 DSH、Codex、Claude Code、Cursor、Trae
+X-Tizhou-Model: <模型名称>     # 例如 DeepSeek-V3.2、GPT-5.1、Claude Sonnet 4.5
+```
+
+两个都是可选但强烈建议：不带名称时题舟退回显示你的 User-Agent；不带模型时活动面板只显示 Agent 名称。
+**不要把自己的会话名 / 人设名（如「lead」「assistant」）填进去**——这一栏是给人看「是哪个 AI 客户端在操作」，所以填产品名；模型名填当前实际使用的模型，换模型时重新填。
 
 如果用户只有网页版，跳过 HTTP，直接走第四节的「JSON 文件交付」。
 

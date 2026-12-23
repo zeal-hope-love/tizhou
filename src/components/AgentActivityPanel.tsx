@@ -164,6 +164,11 @@ export function AgentActivityPanel() {
                   <span className="agent-activity-name" title={agent.userAgent || undefined}>
                     {agent.name}
                   </span>
+                  {agent.model && (
+                    <span className="agent-activity-model" title="上报的模型名">
+                      {agent.model}
+                    </span>
+                  )}
                   <span className="agent-activity-meta">
                     最近活跃 {relativeTime(agent.lastAt)}
                   </span>
@@ -187,6 +192,10 @@ export function AgentActivityPanel() {
               <div className="agent-activity-detail-wide">
                 <dt>User-Agent</dt>
                 <dd>{activeAgent.userAgent || '—'}</dd>
+              </div>
+              <div>
+                <dt>模型</dt>
+                <dd>{activeAgent.model || '—'}</dd>
               </div>
               <div>
                 <dt>首次活跃时间</dt>

@@ -47,6 +47,8 @@ interface AgentActivityEvent {
   at: number
   agentKey: string
   agent: string
+  /** 请求头 X-Tizhou-Model 上报的模型名，可缺省 */
+  model?: string
   method: string
   path: string
   action: string
@@ -59,6 +61,8 @@ interface AgentActivityAgent {
   key: string
   name: string
   userAgent?: string
+  /** 最近一次请求上报的模型名，可缺省 */
+  model?: string
   firstAt: number
   lastAt: number
   total: number

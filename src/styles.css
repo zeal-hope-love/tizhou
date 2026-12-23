@@ -8724,6 +8724,28 @@ html[data-focus='1'][data-theme] .study-sheet-stats-single .study-stat-time {
   white-space: nowrap;
 }
 
+.agent-activity-model {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin-top: 1px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #ffffff0d;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-theme='light'] .agent-activity-model {
+  background: #17233c0a;
+}
+
 .agent-activity-meta {
   overflow: hidden;
   color: var(--muted);
