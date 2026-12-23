@@ -33,7 +33,7 @@
 | 平台 | 安装包 | 说明 |
 |---|---|---|
 | Windows | [便携版 / 安装包](https://github.com/zeal-hope-love/tizhou/releases/latest) | 免安装可直接运行；未签名，系统可能提示“未知发布者” |
-| HarmonyOS | [鸿蒙版仓库](https://github.com/zeal-hope-love/tizhou-harmony) | ArkTS WebView 外壳，复用同一套界面与数据格式 |
+| HarmonyOS | [华为应用市场](https://appgallery.huawei.com/app/C6917624351147990215) | 已上架，在应用市场搜索「题舟」即可安装；[源码仓库](https://github.com/zeal-hope-love/tizhou-harmony) |
 | Web | [在线体验](https://37p8rybltiub2vleof7.traesite.cn) | 始终最新版，无需更新 |
 
 ## 功能
