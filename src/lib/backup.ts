@@ -8,6 +8,7 @@ import type {
 } from '../types'
 import { normalizeBank } from '../storage'
 import { normalizePracticeRecord } from './records'
+import { collectFolderClosure, mergeFoldersByPath, sanitizeFolders } from './folders'
 
 export interface BackupFile {
   app: 'tizhou'
@@ -58,6 +59,8 @@ export interface ImportOptions {
   includeProgress?: boolean
   /** 是否合并答题记录（默认合并，备份里没有 history 时无影响） */
   includeHistory?: boolean
+  /** 是否按路径合并备份里的文件夹（默认 true）；false 时不做任何文件夹合并 */
+  mergeFolders?: boolean
 }
 
 const CONTENT_KEYS = [
@@ -95,7 +98,8 @@ export function buildBackup(
   const idSet = options.bankIds ? new Set(options.bankIds) : null
   const selectedBanks = idSet ? banks.filter((b) => idSet.has(b.id)) : banks
   const selectedIds = new Set(selectedBanks.map((b) => b.id))
-  const usedFolderIds = new Set(
+  const usedFolderIds = collectFolderClosure(
+    folders,
     selectedBanks.map((b) => b.folderId).filter((id): id is string => Boolean(id)),
   )
 
@@ -274,19 +278,25 @@ export function parseBackup(text: string): BackupFile {  let json: unknown
 
     if (typeof obj.exportedAt === 'number') exportedAt = obj.exportedAt
     if (Array.isArray(obj.folders)) {
-      folders = obj.folders
-        .filter(
-          (f): f is Folder =>
-            Boolean(f) &&
-            typeof f === 'object' &&
-            typeof (f as Folder).id === 'string' &&
-            typeof (f as Folder).name === 'string',
-        )
-        .map((f) => ({
-          id: f.id,
-          name: f.name,
-          createdAt: typeof f.createdAt === 'number' ? f.createdAt : Date.now(),
-        }))
+      folders = sanitizeFolders(
+        obj.folders
+          .filter(
+            (f): f is Folder =>
+              Boolean(f) &&
+              typeof f === 'object' &&
+              typeof (f as Folder).id === 'string' &&
+              typeof (f as Folder).name === 'string',
+          )
+          .map((f) => {
+            const folder: Folder = {
+              id: f.id,
+              name: f.name,
+              createdAt: typeof f.createdAt === 'number' ? f.createdAt : Date.now(),
+            }
+            if (typeof f.parentId === 'string' && f.parentId) folder.parentId = f.parentId
+            return folder
+          }),
+      )
     }
     if (Array.isArray(obj.progress)) {
       progress = obj.progress.filter(
@@ -367,16 +377,24 @@ export function mergeBackup(
     : backup.banks
   const incomingIds = new Set(incomingBanks.map((b) => b.id))
 
-  // 只补齐被选中题库真正用到的文件夹，避免带进无关的空文件夹
-  const usedFolderIds = new Set(
-    incomingBanks.map((b) => b.folderId).filter((id): id is string => Boolean(id)),
-  )
-  const folderMap = new Map(currentFolders.map((f) => [f.id, f]))
-  for (const folder of backup.folders ?? []) {
-    if (usedFolderIds.has(folder.id) && !folderMap.has(folder.id)) {
-      folderMap.set(folder.id, folder)
-      summary.addedFolders += 1
-    }
+  // 只补齐被选中题库真正用到的文件夹（含全部祖先），避免带进无关的空文件夹
+  const incomingFolders = backup.folders ?? []
+  const usedFolderIds = incomingBanks
+    .map((b) => b.folderId)
+    .filter((id): id is string => Boolean(id))
+  const folderClosure = collectFolderClosure(incomingFolders, usedFolderIds)
+
+  let folders = sanitizeFolders(currentFolders)
+  let idMap = new Map<string, string>()
+  if (options.mergeFolders !== false) {
+    // 按路径身份合并：同路径不同 id 的文件夹复用本地文件夹，incoming bank 的 folderId 随后按 idMap 映射
+    const folderMerge = mergeFoldersByPath(
+      currentFolders,
+      incomingFolders.filter((folder) => folderClosure.has(folder.id)),
+    )
+    folders = folderMerge.folders
+    idMap = folderMerge.idMap
+    summary.addedFolders = folderMerge.added
   }
 
   const bankMap = new Map(currentBanks.map((b) => [b.id, b]))
@@ -384,9 +402,12 @@ export function mergeBackup(
   for (const raw of incomingBanks) {
     const incoming = normalizeBank(raw)
     const existing = bankMap.get(incoming.id)
+    const mappedFolderId = incoming.folderId
+      ? idMap.get(incoming.folderId) ?? incoming.folderId
+      : undefined
 
     if (!existing) {
-      bankMap.set(incoming.id, incoming)
+      bankMap.set(incoming.id, { ...incoming, folderId: mappedFolderId })
       summary.addedBanks += 1
       summary.addedQuestions += incoming.questions.length
       continue
@@ -421,7 +442,7 @@ export function mergeBackup(
     bankMap.set(incoming.id, {
       ...existing,
       name: incomingNewer ? incoming.name : existing.name,
-      folderId: incomingNewer ? incoming.folderId : existing.folderId,
+      folderId: incomingNewer ? mappedFolderId : existing.folderId,
       updatedAt: Math.max(existing.updatedAt, incoming.updatedAt),
       questions,
     })
@@ -465,7 +486,7 @@ export function mergeBackup(
 
   return {
     banks: Array.from(bankMap.values()),
-    folders: Array.from(folderMap.values()),
+    folders,
     progress,
     history,
     records,

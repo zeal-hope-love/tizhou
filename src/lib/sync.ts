@@ -6,6 +6,7 @@ import {
   type MergeResult,
 } from './backup'
 import { normalizeBank } from '../storage'
+import { collectFolderClosure, folderPathName } from './folders'
 import { detectPlatform } from './update'
 
 export interface LocalSnapshot {
@@ -19,18 +20,25 @@ export interface LocalSnapshot {
 
 export type LinkState = 'connecting' | 'connected' | 'failed' | 'closed'
 
+export interface PeerFolderInfo {
+  id: string
+  name: string
+  parentId?: string
+}
+
 export interface PeerBankInfo {
   id: string
   name: string
   questionCount: number
   updatedAt: number
   folderName?: string
+  folderId?: string
 }
 
 export interface SyncCallbacks {
   onLinkState: (state: LinkState, detail?: string) => void
   onPeer: (info: { name: string; platform?: string }) => void
-  onManifest: (banks: PeerBankInfo[]) => void
+  onManifest: (banks: PeerBankInfo[], folders?: PeerFolderInfo[]) => void
   onTransfer: (done: number, total: number) => void
   /** 开始传输：send 表示本机在发送，recv 表示本机在接收 */
   onTransferStart: (dir: 'send' | 'recv') => void
@@ -43,7 +51,7 @@ export interface SyncCallbacks {
 
 type WireMessage =
   | { t: 'hello'; device: string; platform?: string; app: string; version: string; at: number }
-  | { t: 'manifest'; banks: PeerBankInfo[]; at: number }
+  | { t: 'manifest'; banks: PeerBankInfo[]; folders?: PeerFolderInfo[]; at: number }
   | { t: 'want'; bankIds: string[]; includeHistory?: boolean }
   | { t: 'snap-begin'; id: string; bytes: number; chunks: number }
   | { t: 'snap-chunk'; id: string; i: number; data: string }
@@ -334,15 +342,22 @@ export class SyncPeer {
   // 只发题库清单，等对方勾选后再传具体内容
   private sendManifest(): void {
     const snapshot = this.getLocal()
-    const folderMap = new Map(snapshot.folders.map((f) => [f.id, f.name]))
     const banks: PeerBankInfo[] = snapshot.banks.map((bank) => ({
       id: bank.id,
       name: bank.name,
       questionCount: bank.questions.length,
       updatedAt: bank.updatedAt,
-      folderName: bank.folderId ? folderMap.get(bank.folderId) : undefined,
+      folderId: bank.folderId,
+      folderName: bank.folderId
+        ? folderPathName(snapshot.folders, bank.folderId)
+        : undefined,
     }))
-    this.send({ t: 'manifest', banks, at: Date.now() })
+    const folders: PeerFolderInfo[] = snapshot.folders.map((folder) => ({
+      id: folder.id,
+      name: folder.name,
+      ...(folder.parentId ? { parentId: folder.parentId } : {}),
+    }))
+    this.send({ t: 'manifest', banks, folders, at: Date.now() })
   }
 
   // 请求对方的指定题库，空数组表示全部
@@ -360,7 +375,8 @@ export class SyncPeer {
       this.callbacks.onError('没有可发送的题库')
       return
     }
-    const folderIds = new Set(
+    const folderIds = collectFolderClosure(
+      snapshot.folders,
       wanted.map((bank) => bank.folderId).filter((id): id is string => Boolean(id)),
     )
     const payload: BackupFile = {
@@ -449,7 +465,10 @@ export class SyncPeer {
     }
 
     if (message.t === 'manifest') {
-      this.callbacks.onManifest(Array.isArray(message.banks) ? message.banks : [])
+      this.callbacks.onManifest(
+        Array.isArray(message.banks) ? message.banks : [],
+        Array.isArray(message.folders) ? message.folders : undefined,
+      )
       return
     }
 

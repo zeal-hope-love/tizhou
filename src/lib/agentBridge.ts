@@ -31,14 +31,29 @@ export interface AgentBridgeHandlers {
   deleteBank: (bankId: string) => unknown
   /** 文件夹（分类）列表 */
   listFolders: () => unknown
-  /** 新建文件夹 */
-  createFolder: (name: string) => unknown
+  /** 新建文件夹；parentId 可选，表示在该文件夹下新建子文件夹 */
+  createFolder: (name: string, parentId?: string | null) => unknown
   /** 重命名文件夹 */
   renameFolder: (id: string, name: string) => unknown
-  /** 删除文件夹（其中题库回到未分类） */
+  /** 删除文件夹（其中题库回到根目录） */
   deleteFolder: (id: string) => unknown
-  /** 把题库放进文件夹；folderId 为 null 表示移出到未分类 */
+  /** 把题库放进文件夹；folderId 为 null 表示移出到根目录 */
   moveBankToFolder: (bankId: string, folderId: string | null) => unknown
+  /** 移动文件夹：parentId 为 null 表示移到顶级 */
+  moveFolder: (id: string, parentId: string | null) => unknown
+  /** 每轮练习记录（含错题再练分支） */
+  listPracticeRecords: (options: {
+    limit: number
+    offset: number
+    bankId?: string
+    mode?: string
+  }) => unknown
+  /** 单条练习记录详情（逐题结果） */
+  getPracticeRecord: (id: string) => unknown
+  /** 从一条练习记录的错题创建一条「错题再练」分支记录 */
+  createWrongReplay: (recordId: string) => unknown
+  /** 删除一条练习记录 */
+  deletePracticeRecord: (id: string) => unknown
 }
 
 function dispatch(
@@ -97,7 +112,9 @@ function dispatch(
   if (action === 'folders.list') return handlers.listFolders()
   if (action === 'folder.create') {
     const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
-    return handlers.createFolder(String(record.name ?? ''))
+    const parentId =
+      typeof record.parentId === 'string' && record.parentId ? record.parentId : null
+    return handlers.createFolder(String(record.name ?? ''), parentId)
   }
   if (action === 'folder.rename') {
     const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
@@ -114,6 +131,35 @@ function dispatch(
       String(record.bankId ?? ''),
       typeof raw === 'string' && raw ? raw : null,
     )
+  }
+  if (action === 'folder.move') {
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const raw = record.parentId
+    return handlers.moveFolder(
+      String(record.id ?? ''),
+      typeof raw === 'string' && raw ? raw : null,
+    )
+  }
+  if (action === 'practiceRecords.list') {
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    return handlers.listPracticeRecords({
+      limit: Number(record.limit ?? 200),
+      offset: Number(record.offset ?? 0),
+      bankId: typeof record.bankId === 'string' && record.bankId ? record.bankId : undefined,
+      mode: typeof record.mode === 'string' && record.mode ? record.mode : undefined,
+    })
+  }
+  if (action === 'practiceRecords.get') {
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    return handlers.getPracticeRecord(String(record.id ?? ''))
+  }
+  if (action === 'practiceRecords.wrongReplay') {
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    return handlers.createWrongReplay(String(record.id ?? record.recordId ?? ''))
+  }
+  if (action === 'practiceRecords.delete') {
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    return handlers.deletePracticeRecord(String(record.id ?? ''))
   }
   if (action === 'bank.import') return handlers.importQuestions(payload)
   if (action === 'bank.delete') {

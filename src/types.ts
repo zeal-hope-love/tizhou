@@ -40,6 +40,8 @@ export interface Folder {
   id: string
   name: string
   createdAt: number
+  /** 父文件夹 id；不填表示顶级文件夹 */
+  parentId?: string
 }
 
 /** 左右滑动切题的触发距离档位：短（灵敏）/ 中 / 长（稳重） */
@@ -82,6 +84,8 @@ export interface PracticeProgress {
   remainingSeconds?: number
   /** 答题/背题练习中途退出时保存的作答现场，用于“继续上次”完整恢复 */
   practice?: PracticeSessionState
+  /** 这次进度来自「错题再练」时，记下原练习记录 id，继续时仍算同一分支 */
+  parentRecordId?: string
 }
 
 export type QuestionPhase = 'answering' | 'selfgrade' | 'revealed'
@@ -133,6 +137,8 @@ export interface PracticeRecord {
   /** 本轮使用的练习配置（mode 与最终模式一致） */
   config: PracticeConfig
   items: PracticeRecordItem[]
+  /** 由「错题再练」产生时，指向原练习记录 id（从原练习分支出来） */
+  parentRecordId?: string
 }
 
 /** 新建练习记录时的草稿，id 与 bankId 由 App 统一补上 */
@@ -154,7 +160,7 @@ export interface AnswerRecord {
 
 export type View =
   | { name: 'banks' }
-  | { name: 'folder'; folderId: string | null }
+  | { name: 'folder'; folderId: string }
   | { name: 'bank'; bankId: string }
   | { name: 'bankRecords'; bankId: string }
   | { name: 'bankQuestions'; bankId: string }
@@ -163,6 +169,10 @@ export type View =
       name: 'practice'
       bankId: string
       config: PracticeConfig
+      /** 直接指定本轮题目（错题再练用），不再按 config.scope 取题 */
+      queueIds?: string[]
+      /** 从某条练习记录分支出来（错题再练） */
+      branch?: { parentRecordId: string }
       resume?: {
         queueIds: string[]
         index: number
@@ -180,6 +190,6 @@ export type View =
       from?: 'bankRecords'
     }
   | { name: 'me' }
+  | { name: 'connect' }
   | { name: 'settings' }
-  | { name: 'sync' }
   | { name: 'about' }

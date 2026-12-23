@@ -42,6 +42,40 @@ interface AgentStatus {
   error?: string
 }
 
+interface AgentActivityEvent {
+  id: string
+  at: number
+  agentKey: string
+  agent: string
+  method: string
+  path: string
+  action: string
+  ok: boolean
+  status: number
+  durationMs: number
+}
+
+interface AgentActivityAgent {
+  key: string
+  name: string
+  userAgent?: string
+  firstAt: number
+  lastAt: number
+  total: number
+  okCount: number
+  failCount: number
+  lastAction: string
+  online: boolean
+}
+
+interface AgentActivitySnapshot {
+  supported: boolean
+  agents: AgentActivityAgent[]
+  events: AgentActivityEvent[]
+  activeCount: number
+  windowMs: number
+}
+
 // 鸿蒙原生回传的 Agent 接口状态
 interface HarmonyAgentStatusPayload {
   requestId: string
@@ -50,6 +84,14 @@ interface HarmonyAgentStatusPayload {
   port?: number
   token?: string
   url?: string
+  error?: string
+}
+
+// 鸿蒙原生回传的 Agent 活动快照
+interface HarmonyAgentActivityPayload {
+  requestId: string
+  ok: boolean
+  data?: AgentActivitySnapshot
   error?: string
 }
 
@@ -77,6 +119,9 @@ interface Window {
     /** 启停本地 Agent 接口，返回当前端口与 Token */
     agentConfigure?: (options: { enabled: boolean }) => Promise<AgentStatus>
     agentStatus?: () => Promise<AgentStatus>
+    /** Agent 活动快照（最近 2 分钟在线窗口，events 最新在前） */
+    agentActivity?: (limit?: number) => Promise<AgentActivitySnapshot>
+    agentActivityClear?: () => Promise<AgentActivitySnapshot>
     agentRegenerateToken?: () => Promise<AgentStatus>
     onAgentRequest?: (cb: (request: AgentBridgeRequest) => void) => () => void
     agentResponse?: (id: string, result: AgentBridgeResponse) => void
@@ -96,10 +141,11 @@ interface Window {
     stopUdp?: () => void
     udpAdvertise?: (payloadsJson: string) => void
     udpSend?: (address: string, payload: string) => void
-    /** 鸿蒙局域网 Agent 接口：启停、查询状态、重置 Token */
+    /** 鸿蒙局域网 Agent 接口：启停、查询状态、重置 Token、活动快照 */
     agentStatus?: (requestId: string) => void
     agentConfigure?: (requestId: string, enabled: string) => void
     agentResetToken?: (requestId: string) => void
+    agentActivity?: (requestId: string) => void
   }
   __tizhouScanResult?: (payload: HarmonyScanPayload) => void
   __tizhouBackupStart?: () => void
@@ -114,4 +160,6 @@ interface Window {
   __tizhouAgentRun?: () => string
   /** 页面 → 鸿蒙原生：回传 Agent 接口状态 */
   __tizhouAgentStatus?: (payload: HarmonyAgentStatusPayload) => void
+  /** 鸿蒙原生 → 页面：回传 Agent 活动快照 */
+  __tizhouAgentActivity?: (payload: HarmonyAgentActivityPayload) => void
 }

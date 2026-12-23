@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import {
   ArrowDownToLine,
   BookOpen,
+  Cable,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -15,28 +16,25 @@ interface Props {
   onClose: () => void
 }
 
-const TITLES: Record<Platform, { line1: string; line2: string }> = {
-  harmony: { line1: '把题库装进口袋', line2: '按自己的节奏复习' },
-  desktop: { line1: '把题库放到桌面上', line2: '按自己的节奏复习' },
-  web: { line1: '打开网页', line2: '就能开始复习' },
+const TITLES: Record<Platform, [string, string]> = {
+  harmony: ['把题库装进口袋', '按自己的节奏复习'],
+  desktop: ['把题库放到桌面上', '按自己的节奏复习'],
+  web: ['打开网页', '就能开始复习'],
 }
 
 const LEADS: Record<Platform, string> = {
-  harmony:
-    '从 Excel、Word、PDF 导入题库，自动识别题目与答案。题库和进度只保存在手机，随时可以导出备份。',
-  desktop:
-    '在 Windows 上导入题库，用答题、背题、模拟考试三种模式复习。数据保存在本机，也能和手机互相同步。',
-  web:
-    '免安装，打开网页就能导入题库、刷题和模拟考试。数据保存在当前浏览器，可随时导出 JSON 备份。',
+  harmony: '导入题库，答题 / 背题 / 考试，全部保存在本机。',
+  desktop: '导入题库，三种模式复习；数据在本机，可与手机互传。',
+  web: '导入题库就能刷题；数据保存在当前浏览器。',
 }
 
 const FOOTNOTES: Record<Platform, string> = {
-  harmony: '题库与答题记录仅保存在本机，可在设置中导出或删除。',
-  desktop: '按 Esc 可关闭介绍；之后可在「设置 → 关于 → 查看功能介绍」重新打开。',
-  web: '数据保存在当前浏览器，清理浏览器数据会一并删除题库。',
+  harmony: '题库仅存本机，可随时导出备份。',
+  desktop: 'Esc 关闭；「设置 → 关于」可再看。',
+  web: '清理浏览器数据会删除题库，记得导出备份。',
 }
 
-// 首次进入的全屏介绍引导：按网页 / 桌面 / 鸿蒙三种形态做布局适配
+// 首次进入的全屏介绍：图标为主、文字为辅，三个平台通用
 export function WelcomeIntro({ open, onClose }: Props) {
   const platform = detectPlatform()
 
@@ -53,35 +51,14 @@ export function WelcomeIntro({ open, onClose }: Props) {
 
   const title = TITLES[platform]
   const features = [
-    {
-      icon: <ArrowDownToLine size={20} />,
-      title: '导入题库',
-      desc: 'Excel / Word / PDF / CSV，自动识别题干、选项和答案',
-    },
-    {
-      icon: <BookOpen size={20} />,
-      title: '三种复习模式',
-      desc: '答题练习、背题、模拟考试，进度自动保存',
-    },
+    { icon: <ArrowDownToLine size={22} />, title: '导入', desc: 'Excel / Word / PDF' },
+    { icon: <BookOpen size={22} />, title: '三种模式', desc: '答题 · 背题 · 考试' },
     platform === 'harmony'
-      ? {
-          icon: <ShieldCheck size={20} />,
-          title: '本地优先',
-          desc: '题库和练习记录只保存在本机，不收集个人信息',
-        }
-      : {
-          icon: <Sparkles size={20} />,
-          title: 'Agent 整理题库',
-          desc: '接入你自己的 AI Agent，校对答案、补解析、写记忆技巧',
-        },
-    {
-      icon: <RefreshCw size={20} />,
-      title: '备份与同步',
-      desc:
-        platform === 'harmony'
-          ? '局域网设备直连，两台设备确认后互传题库，不经过服务器'
-          : '导出 JSON 备份，或在手机、电脑之间点对点同步',
-    },
+      ? { icon: <ShieldCheck size={22} />, title: '本地存储', desc: '数据不上传' }
+      : { icon: <Sparkles size={22} />, title: 'Agent 整理', desc: '可选，不用也行' },
+    platform === 'web'
+      ? { icon: <RefreshCw size={22} />, title: '备份', desc: '导出 JSON' }
+      : { icon: <Cable size={22} />, title: '同步', desc: '同一 Wi-Fi 互传' },
   ]
 
   return (
@@ -104,9 +81,9 @@ export function WelcomeIntro({ open, onClose }: Props) {
       <main className="intro-body">
         <section className="intro-hero">
           <h1>
-            {title.line1}
+            {title[0]}
             <br />
-            {title.line2}
+            {title[1]}
           </h1>
           <p className="intro-lead">{LEADS[platform]}</p>
           <p className="intro-footnote">{FOOTNOTES[platform]}</p>

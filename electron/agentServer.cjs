@@ -8,10 +8,18 @@ const PORT_TRIES = 10
 const BODY_LIMIT = 32 * 1024 * 1024
 const RENDER_TIMEOUT = 120 * 1000
 const AGENT_PROTOCOL = 1
+const ACTIVITY_FILE_NAME = 'agent-activity.json'
+const ACTIVITY_WINDOW_MS = 120 * 1000
+const ACTIVITY_MAX_EVENTS = 300
+const ACTIVITY_MAX_AGENTS = 30
+const ACTIVITY_SAVE_DELAY = 500
+const AGENT_NAME_HEADER = 'x-tizhou-agent'
+const AGENT_NAME_MAX = 60
+const UNKNOWN_AGENT_NAME = '未知 Agent'
 
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'authorization, content-type, x-tizhou-token',
+  'access-control-allow-headers': 'authorization, content-type, x-tizhou-token, x-tizhou-agent',
   'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
   'access-control-max-age': '86400',
 }
@@ -25,6 +33,41 @@ function sendJson(res, status, body) {
     'cache-control': 'no-store',
   })
   res.end(text)
+  try {
+    if (typeof res.__tizhouAgentActivity === 'function') res.__tizhouAgentActivity(status, body)
+  } catch {
+    // 活动记录失败不影响接口返回
+  }
+}
+
+function describeAction(method, path) {
+  const m = String(method || '').toUpperCase()
+  const p = String(path || '')
+  if (p === '/api/agent/ping') return '确认连接'
+  if (p === '/api/agent/help') return '查看接口说明'
+  if (p === '/api/agent/banks') return m === 'GET' ? '查看题库列表' : `${m} ${p}`
+  if (p === '/api/agent/import') return m === 'POST' ? '写入题库' : `${m} ${p}`
+  if (p === '/api/agent/current') return '查看当前题目'
+  if (p === '/api/agent/records' || p === '/api/agent/history' || p === '/api/agent/progress') return '查看答题记录'
+  if (p === '/api/agent/practice-records') return m === 'GET' ? '查看练习记录' : `${m} ${p}`
+  if (/^\/api\/agent\/practice-records\/[^/]+\/wrong-replay$/.test(p)) return '错题重练'
+  if (/^\/api\/agent\/practice-records\/[^/]+$/.test(p)) {
+    if (m === 'GET') return '查看练习记录详情'
+    if (m === 'DELETE') return '删除练习记录'
+  }
+  if (/^\/api\/agent\/banks\/[^/]+\/questions$/.test(p)) return '读取题目'
+  if (/^\/api\/agent\/banks\/[^/]+\/folder$/.test(p)) return '移动题库到文件夹'
+  if (/^\/api\/agent\/banks\/[^/]+$/.test(p) && m === 'DELETE') return '删除题库'
+  if (p === '/api/agent/folders') {
+    if (m === 'GET') return '查看文件夹'
+    if (m === 'POST') return '新建文件夹'
+  }
+  if (/^\/api\/agent\/folders\/[^/]+\/move$/.test(p)) return '移动文件夹'
+  if (/^\/api\/agent\/folders\/[^/]+$/.test(p)) {
+    if (m === 'PATCH') return '重命名文件夹'
+    if (m === 'DELETE') return '删除文件夹'
+  }
+  return `${m} ${p}`
 }
 
 function readBody(req) {
@@ -105,6 +148,157 @@ function createAgentServer({ userDataDir, getWindow, version }) {
     }
   }
 
+  const activityFile = path.join(userDataDir, ACTIVITY_FILE_NAME)
+  const activityAgents = new Map()
+  const activityEvents = []
+  let activitySaveTimer = null
+
+  function loadActivity() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(activityFile, 'utf8'))
+      if (!parsed || typeof parsed !== 'object') return
+      if (Array.isArray(parsed.agents)) {
+        for (const item of parsed.agents) {
+          if (!item || typeof item !== 'object' || typeof item.key !== 'string' || !item.key) continue
+          const lastAt = Number(item.lastAt)
+          if (!Number.isFinite(lastAt) || lastAt <= 0) continue
+          const record = {
+            key: item.key,
+            name: typeof item.name === 'string' && item.name ? item.name : UNKNOWN_AGENT_NAME,
+            firstAt: Number.isFinite(Number(item.firstAt)) ? Number(item.firstAt) : lastAt,
+            lastAt,
+            total: Math.max(0, Math.floor(Number(item.total) || 0)),
+            okCount: Math.max(0, Math.floor(Number(item.okCount) || 0)),
+            failCount: Math.max(0, Math.floor(Number(item.failCount) || 0)),
+            lastAction: typeof item.lastAction === 'string' ? item.lastAction : '',
+          }
+          if (typeof item.userAgent === 'string' && item.userAgent) record.userAgent = item.userAgent
+          activityAgents.set(item.key, record)
+        }
+      }
+      if (Array.isArray(parsed.events)) {
+        for (const item of parsed.events) {
+          if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id) continue
+          const at = Number(item.at)
+          if (!Number.isFinite(at)) continue
+          activityEvents.push({
+            id: item.id,
+            at,
+            agentKey: typeof item.agentKey === 'string' ? item.agentKey : '',
+            agent: typeof item.agent === 'string' ? item.agent : UNKNOWN_AGENT_NAME,
+            method: typeof item.method === 'string' ? item.method : '',
+            path: typeof item.path === 'string' ? item.path : '',
+            action: typeof item.action === 'string' ? item.action : '',
+            ok: Boolean(item.ok),
+            status: Number.isFinite(Number(item.status)) ? Number(item.status) : 0,
+            durationMs: Math.max(0, Number(item.durationMs) || 0),
+          })
+        }
+      }
+      activityEvents.sort((a, b) => a.at - b.at)
+      if (activityEvents.length > ACTIVITY_MAX_EVENTS) {
+        activityEvents.splice(0, activityEvents.length - ACTIVITY_MAX_EVENTS)
+      }
+      if (activityAgents.size > ACTIVITY_MAX_AGENTS) {
+        const sorted = [...activityAgents.values()].sort((a, b) => b.lastAt - a.lastAt)
+        activityAgents.clear()
+        for (const item of sorted.slice(0, ACTIVITY_MAX_AGENTS)) activityAgents.set(item.key, item)
+      }
+    } catch {
+      // 首次运行或文件损坏时从空状态开始
+    }
+  }
+
+  function persistActivity() {
+    try {
+      fs.mkdirSync(userDataDir, { recursive: true })
+      fs.writeFileSync(
+        activityFile,
+        JSON.stringify({ agents: [...activityAgents.values()], events: activityEvents }),
+        'utf8',
+      )
+    } catch (err) {
+      console.error('[tizhou] 保存 Agent 活动失败:', err.message)
+    }
+  }
+
+  function scheduleActivityPersist() {
+    if (activitySaveTimer) return
+    activitySaveTimer = setTimeout(() => {
+      activitySaveTimer = null
+      persistActivity()
+    }, ACTIVITY_SAVE_DELAY)
+    if (typeof activitySaveTimer.unref === 'function') activitySaveTimer.unref()
+  }
+
+  function flushActivityPersist() {
+    if (!activitySaveTimer) return
+    clearTimeout(activitySaveTimer)
+    activitySaveTimer = null
+    persistActivity()
+  }
+
+  function recordActivity(req, pathname, startedAt, status, body) {
+    try {
+      const now = Date.now()
+      const rawHeader = req.headers[AGENT_NAME_HEADER]
+      const headerName = String(Array.isArray(rawHeader) ? rawHeader[0] || '' : rawHeader || '')
+        .trim()
+        .slice(0, AGENT_NAME_MAX)
+      const userAgent = String(req.headers['user-agent'] || '').trim()
+      const name = headerName || userAgent || UNKNOWN_AGENT_NAME
+      const key = headerName ? 'name:' + headerName.toLowerCase() : 'ua:' + userAgent
+      const method = String(req.method || 'GET').toUpperCase()
+      const ok = status < 400 && Boolean(body) && body.ok !== false
+      const event = {
+        id: now.toString(36) + '-' + crypto.randomBytes(4).toString('hex'),
+        at: now,
+        agentKey: key,
+        agent: name,
+        method,
+        path: pathname,
+        action: describeAction(method, pathname),
+        ok,
+        status,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      }
+      activityEvents.push(event)
+      if (activityEvents.length > ACTIVITY_MAX_EVENTS) {
+        activityEvents.splice(0, activityEvents.length - ACTIVITY_MAX_EVENTS)
+      }
+      let agent = activityAgents.get(key)
+      if (!agent) {
+        agent = {
+          key,
+          name,
+          firstAt: now,
+          lastAt: now,
+          total: 0,
+          okCount: 0,
+          failCount: 0,
+          lastAction: '',
+        }
+        activityAgents.set(key, agent)
+      }
+      if (userAgent) agent.userAgent = userAgent
+      agent.name = name
+      agent.lastAt = now
+      agent.total += 1
+      if (ok) agent.okCount += 1
+      else agent.failCount += 1
+      agent.lastAction = event.action
+      if (activityAgents.size > ACTIVITY_MAX_AGENTS) {
+        const sorted = [...activityAgents.values()].sort((a, b) => a.lastAt - b.lastAt)
+        for (let i = 0; i < sorted.length - ACTIVITY_MAX_AGENTS; i++) {
+          activityAgents.delete(sorted[i].key)
+        }
+      }
+      scheduleActivityPersist()
+    } catch {
+      // 活动记录失败不影响接口返回
+    }
+  }
+
   function status() {
     return {
       supported: true,
@@ -171,6 +365,7 @@ function createAgentServer({ userDataDir, getWindow, version }) {
   }
 
   function stop() {
+    flushActivityPersist()
     generation += 1
     const current = server
     server = null
@@ -239,6 +434,7 @@ function createAgentServer({ userDataDir, getWindow, version }) {
   }
 
   async function handleHttp(req, res) {
+    const startedAt = Date.now()
     if (req.method === 'OPTIONS') {
       res.writeHead(204, CORS_HEADERS)
       res.end()
@@ -253,6 +449,12 @@ function createAgentServer({ userDataDir, getWindow, version }) {
       return
     }
     const pathname = url.pathname.replace(/\/+$/, '') || '/'
+
+    if (pathname === '/api/agent' || pathname.startsWith('/api/agent/')) {
+      res.__tizhouAgentActivity = (status, body) => {
+        recordActivity(req, pathname, startedAt, status, body)
+      }
+    }
 
     if (!authenticated(req)) {
       sendJson(res, 401, {
@@ -334,6 +536,46 @@ function createAgentServer({ userDataDir, getWindow, version }) {
         return
       }
 
+      if (req.method === 'GET' && pathname === '/api/agent/practice-records') {
+        const limitRaw = Number(url.searchParams.get('limit') || 200)
+        const offsetRaw = Number(url.searchParams.get('offset') || 0)
+        const limit = Math.max(1, Math.min(2000, Number.isFinite(limitRaw) ? limitRaw : 200))
+        const offset = Math.max(0, Number.isFinite(offsetRaw) ? offsetRaw : 0)
+        const data = await requestRenderer('practiceRecords.list', {
+          limit,
+          offset,
+          bankId: url.searchParams.get('bankId') || '',
+          mode: url.searchParams.get('mode') || '',
+        })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      const practiceReplayMatch = pathname.match(/^\/api\/agent\/practice-records\/([^/]+)\/wrong-replay$/)
+      if (practiceReplayMatch && req.method === 'POST') {
+        const data = await requestRenderer('practiceRecords.wrongReplay', {
+          id: decodeURIComponent(practiceReplayMatch[1]),
+        })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      const practiceRecordMatch = pathname.match(/^\/api\/agent\/practice-records\/([^/]+)$/)
+      if (practiceRecordMatch && req.method === 'GET') {
+        const data = await requestRenderer('practiceRecords.get', {
+          id: decodeURIComponent(practiceRecordMatch[1]),
+        })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+      if (practiceRecordMatch && req.method === 'DELETE') {
+        const data = await requestRenderer('practiceRecords.delete', {
+          id: decodeURIComponent(practiceRecordMatch[1]),
+        })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
       const questionsMatch = pathname.match(/^\/api\/agent\/banks\/([^/]+)\/questions$/)
       if (req.method === 'GET' && questionsMatch) {
         const bankId = decodeURIComponent(questionsMatch[1])
@@ -365,7 +607,14 @@ function createAgentServer({ userDataDir, getWindow, version }) {
         let payload = {}
         try { payload = text.trim() ? JSON.parse(text) : {} } catch {}
         const name = payload && typeof payload === 'object' && typeof payload.name === 'string' ? payload.name : ''
-        const data = await requestRenderer('folder.create', { name })
+        const parentId =
+          payload && typeof payload === 'object' && typeof payload.parentId === 'string' && payload.parentId
+            ? payload.parentId
+            : undefined
+        const data = await requestRenderer(
+          'folder.create',
+          parentId ? { name, parentId } : { name },
+        )
         sendJson(res, 200, { ok: true, ...(data || {}) })
         return
       }
@@ -384,6 +633,20 @@ function createAgentServer({ userDataDir, getWindow, version }) {
       }
       if (folderMatch && req.method === 'DELETE') {
         const data = await requestRenderer('folder.delete', { id: decodeURIComponent(folderMatch[1]) })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      const folderMoveMatch = pathname.match(/^\/api\/agent\/folders\/([^/]+)\/move$/)
+      if (folderMoveMatch && req.method === 'POST') {
+        const text = await readBody(req)
+        let payload = {}
+        try { payload = text.trim() ? JSON.parse(text) : {} } catch {}
+        const raw = payload && typeof payload === 'object' ? payload.parentId : null
+        const data = await requestRenderer('folder.move', {
+          id: decodeURIComponent(folderMoveMatch[1]),
+          parentId: typeof raw === 'string' && raw ? raw : null,
+        })
         sendJson(res, 200, { ok: true, ...(data || {}) })
         return
       }
@@ -435,12 +698,17 @@ function createAgentServer({ userDataDir, getWindow, version }) {
           'GET /api/agent/progress',
           'GET /api/agent/records',
           'GET /api/agent/history',
+          'GET /api/agent/practice-records',
+          'GET /api/agent/practice-records/:id',
+          'POST /api/agent/practice-records/:id/wrong-replay',
+          'DELETE /api/agent/practice-records/:id',
           'GET /api/agent/banks/:id/questions',
           'DELETE /api/agent/banks/:id',
           'GET /api/agent/folders',
           'POST /api/agent/folders',
           'PATCH /api/agent/folders/:id',
           'DELETE /api/agent/folders/:id',
+          'POST /api/agent/folders/:id/move',
           'POST /api/agent/banks/:id/folder',
           'POST /api/agent/import',
         ],
@@ -453,16 +721,52 @@ function createAgentServer({ userDataDir, getWindow, version }) {
     }
   }
 
+  function activity(limit = 200) {
+    const now = Date.now()
+    const numeric = Number(limit)
+    const max = Number.isFinite(numeric)
+      ? Math.max(0, Math.min(ACTIVITY_MAX_EVENTS, Math.floor(numeric)))
+      : 200
+    const agents = [...activityAgents.values()]
+      .sort((a, b) => b.lastAt - a.lastAt)
+      .map((item) => ({ ...item, online: now - item.lastAt <= ACTIVITY_WINDOW_MS }))
+    const events = (max > 0 ? activityEvents.slice(-max) : [])
+      .reverse()
+      .map((item) => ({ ...item }))
+    return {
+      supported: true,
+      agents,
+      events,
+      activeCount: agents.filter((item) => item.online).length,
+      windowMs: ACTIVITY_WINDOW_MS,
+    }
+  }
+
+  function clearActivity() {
+    activityAgents.clear()
+    activityEvents.length = 0
+    if (activitySaveTimer) {
+      clearTimeout(activitySaveTimer)
+      activitySaveTimer = null
+    }
+    persistActivity()
+    return activity(0)
+  }
+
+  loadActivity()
+
   return {
     start,
     stop,
     status,
     regenerateToken,
     resolveRequest,
+    activity,
+    clearActivity,
     get token() {
       return token
     },
   }
 }
 
-module.exports = { createAgentServer, DEFAULT_PORT }
+module.exports = { createAgentServer, DEFAULT_PORT, describeAction }

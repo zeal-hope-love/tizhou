@@ -345,6 +345,14 @@ function registerIpc() {
     if (!agentServer) return { supported: false, enabled: false }
     return agentServer.status()
   })
+  ipcMain.handle('tizhou:agent-activity', (_event, limit) => {
+    if (!agentServer) return { supported: false, agents: [], events: [], activeCount: 0, windowMs: 120000 }
+    return agentServer.activity(limit)
+  })
+  ipcMain.handle('tizhou:agent-activity-clear', () => {
+    if (!agentServer) return { supported: false, agents: [], events: [], activeCount: 0, windowMs: 120000 }
+    return agentServer.clearActivity()
+  })
   ipcMain.handle('tizhou:agent-regenerate-token', () => {
     if (!agentServer) return { supported: false, enabled: false }
     return agentServer.regenerateToken()

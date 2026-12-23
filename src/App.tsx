@@ -9,6 +9,7 @@ import {
 import {
   ArrowDownToLine,
   BookOpen,
+  Cable,
   PanelLeftClose,
   PanelLeftOpen,
   UserRound,
@@ -42,18 +43,26 @@ import {
   saveSettings,
 } from './storage'
 import { applyResultsToBank, uid } from './lib/utils'
+import { ensureFolderPath, folderDescendantIds, folderPathName } from './lib/folders'
+import {
+  dirOrderKey,
+  loadOrderMap,
+  saveOrderMap,
+  type DirEntry,
+  type OrderMap,
+} from './lib/browseOrder'
 import { mergeBackup, parseBackup } from './lib/backup'
 import { BanksPage } from './pages/BanksPage'
 import { BankDetailPage } from './pages/BankDetailPage'
 import { BankRecordsPage } from './pages/BankRecordsPage'
 import { BankQuestionsPage } from './pages/BankQuestionsPage'
+import { ConnectPage } from './pages/ConnectPage'
 import { FolderDetailPage } from './pages/FolderDetailPage'
 import { ImportPage } from './pages/ImportPage'
 import { PracticePage } from './pages/PracticePage'
 import { ExamPage } from './pages/ExamPage'
 import { RecordDetailPage } from './pages/RecordDetailPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { SyncPage } from './pages/SyncPage'
 import { SyncSessionProvider } from './components/SyncSessionProvider'
 import { AboutPage } from './pages/AboutPage'
 import { MePage } from './pages/MePage'
@@ -61,6 +70,8 @@ import { WelcomeIntro } from './components/WelcomeIntro'
 import {
   agentBankSummary,
   agentHistoryView,
+  agentPracticeRecordDetail,
+  agentPracticeRecordSummary,
   agentProgressView,
   agentQuestionView,
   applyAgentImport,
@@ -132,12 +143,27 @@ function shouldShowIntro(): boolean {
 }
 
 // 系统返回键的“上一级”页面：按页面层级回退，而不是浏览器历史
-function getParentView(view: View): View | null {
+function getParentView(
+  view: View,
+  folders: Folder[] = [],
+  banks: Bank[] = [],
+): View | null {
   switch (view.name) {
-    case 'bank':
+    case 'bank': {
+      const bank = banks.find((item) => item.id === view.bankId)
+      const folderId = bank?.folderId
+      if (folderId && folders.some((folder) => folder.id === folderId)) {
+        return { name: 'folder', folderId }
+      }
       return { name: 'banks' }
-    case 'folder':
+    }
+    case 'folder': {
+      const current = folders.find((folder) => folder.id === view.folderId)
+      if (current?.parentId && folders.some((folder) => folder.id === current.parentId)) {
+        return { name: 'folder', folderId: current.parentId }
+      }
       return { name: 'banks' }
+    }
     case 'bankRecords':
     case 'bankQuestions':
     case 'practice':
@@ -151,10 +177,9 @@ function getParentView(view: View): View | null {
     case 'settings':
     case 'about':
       return { name: 'me' }
-    case 'sync':
-      return { name: 'settings' }
     case 'banks':
     case 'me':
+    case 'connect':
     default:
       return null
   }
@@ -164,6 +189,7 @@ export function App() {
   const toast = useToast()
   const [banks, setBanks] = useState<Bank[]>(loadBanks)
   const [folders, setFolders] = useState<Folder[]>(loadFolders)
+  const [orderMap, setOrderMap] = useState<OrderMap>(loadOrderMap)
   const [settings, setSettings] = useState<AppSettings>(loadSettings)
   const [progress, setProgress] = useState<Record<string, PracticeProgress>>(loadProgress)
   const [answerHistory, setAnswerHistory] = useState<AnswerRecord[]>(loadHistory)
@@ -184,6 +210,7 @@ export function App() {
   const progressRef = useRef(progress)
   const viewRef = useRef(view)
   const answerHistoryRef = useRef<AnswerRecord[]>(answerHistory)
+  const practiceRecordsRef = useRef<PracticeRecord[]>(practiceRecords)
 
   const secondaryView =
     view.name === 'bank' ||
@@ -192,7 +219,6 @@ export function App() {
     view.name === 'bankQuestions' ||
     view.name === 'practice' ||
     view.name === 'record' ||
-    view.name === 'sync' ||
     view.name === 'settings' ||
     view.name === 'about' ||
     (view.name === 'import' && Boolean(view.bankId))
@@ -223,10 +249,32 @@ export function App() {
   }, [view])
 
   useEffect(() => {
+    const hierarchicalViews: View['name'][] = [
+      'folder',
+      'bank',
+      'bankRecords',
+      'bankQuestions',
+      'record',
+      'practice',
+    ]
     const handlePopState = (event: PopStateEvent) => {
       const next = (event.state as { tizhouView?: View } | null)?.tizhouView
+      // 系统返回键（浏览器 / 鸿蒙壳 / Android WebView）与左上角「返回上一级」保持一致：
+      // 按页面层级回到上一级，而不是回放到历史里可能平行的上一个文件夹。
+      const parent = getParentView(viewRef.current, foldersRef.current, banksRef.current)
+      const target: View =
+        parent ??
+        (next && !hierarchicalViews.includes(next.name) ? next : { name: 'banks' })
+      // 层级回退后把当前历史项改写为上一级，避免历史栈和页面层级错位（再次返回时跳回旧文件夹）
+      if (parent && next && JSON.stringify(next) !== JSON.stringify(parent)) {
+        try {
+          history.replaceState({ tizhouView: parent }, '')
+        } catch {
+          // 某些 WebView 限制 replaceState 时忽略
+        }
+      }
       skipHistoryPush.current = true
-      setView(next ?? { name: 'banks' })
+      setView(target)
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
@@ -236,17 +284,19 @@ export function App() {
   // 原生据此决定按页面层级回退还是走双击退出（不依赖 runJavaScript 的返回值）
   useEffect(() => {
     try {
-      window.tizhouHarmony?.setBackAvailable?.(getParentView(view) ? '1' : '0')
+      window.tizhouHarmony?.setBackAvailable?.(
+        getParentView(view, folders, banks) ? '1' : '0',
+      )
     } catch {
       // 旧版鸿蒙壳无此桥接方法时忽略
     }
-  }, [view])
+  }, [view, folders, banks])
 
   // 鸿蒙原生壳的系统返回键：调用 window.__tizhouBack() 按页面层级回退
   useEffect(() => {
     const backHost = window as Window & { __tizhouBack?: () => boolean }
     const handleNativeBack = (): boolean => {
-      const parent = getParentView(viewRef.current)
+      const parent = getParentView(viewRef.current, foldersRef.current, banksRef.current)
       if (!parent) return false
       setView(parent)
       return true
@@ -365,6 +415,7 @@ export function App() {
   }, [answerHistory])
 
   useEffect(() => {
+    practiceRecordsRef.current = practiceRecords
     saveRecords(practiceRecords)
   }, [practiceRecords])
 
@@ -436,18 +487,34 @@ export function App() {
           id: folder.id,
           name: folder.name,
           createdAt: folder.createdAt,
+          parentId: folder.parentId ?? null,
+          path: folderPathName(foldersRef.current, folder.id),
           bankCount: banksRef.current.filter((bank) => bank.folderId === folder.id).length,
+          childCount: foldersRef.current.filter((item) => item.parentId === folder.id).length,
         })),
         total: foldersRef.current.length,
         uncategorized: banksRef.current.filter((bank) => !bank.folderId).length,
       }),
-      createFolder: (name) => {
+      createFolder: (name, parentId) => {
         const trimmed = name.trim()
         if (!trimmed) throw new Error('文件夹名称不能为空')
-        if (foldersRef.current.some((folder) => folder.name === trimmed)) {
-          throw new Error(`已存在同名文件夹：${trimmed}`)
+        if (parentId && !foldersRef.current.some((folder) => folder.id === parentId)) {
+          throw new Error(`没有找到上级文件夹：${parentId}`)
         }
-        const folder: Folder = { id: uid(), name: trimmed, createdAt: Date.now() }
+        if (
+          foldersRef.current.some(
+            (folder) =>
+              (folder.parentId ?? null) === (parentId ?? null) && folder.name === trimmed,
+          )
+        ) {
+          throw new Error(`同一级已存在同名文件夹：${trimmed}`)
+        }
+        const folder: Folder = {
+          id: uid(),
+          name: trimmed,
+          createdAt: Date.now(),
+          ...(parentId ? { parentId } : {}),
+        }
         const next = [...foldersRef.current, folder]
         foldersRef.current = next
         setFolders(next)
@@ -468,7 +535,12 @@ export function App() {
       deleteFolder: (id) => {
         const current = foldersRef.current.find((folder) => folder.id === id)
         if (!current) throw new Error(`没有找到文件夹：${id}`)
-        const nextFolders = foldersRef.current.filter((folder) => folder.id !== id)
+        const childCount = foldersRef.current.filter((folder) => folder.parentId === id).length
+        const nextFolders = foldersRef.current
+          .filter((folder) => folder.id !== id)
+          .map((folder) =>
+            folder.parentId === id ? { ...folder, parentId: current.parentId } : folder,
+          )
         foldersRef.current = nextFolders
         setFolders(nextFolders)
         setBanks((prev) => {
@@ -478,7 +550,12 @@ export function App() {
           banksRef.current = next
           return next
         })
-        return { deleted: true, id, name: current.name }
+        return {
+          deleted: true,
+          id,
+          name: current.name,
+          promotedChildren: childCount,
+        }
       },
       moveBankToFolder: (bankId, folderId) => {
         const bank = banksRef.current.find((item) => item.id === bankId)
@@ -496,6 +573,121 @@ export function App() {
           return next
         })
         return { bankId, bankName: bank.name, folderId: folderId ?? null }
+      },
+      moveFolder: (id, parentId) => {
+        const current = foldersRef.current.find((folder) => folder.id === id)
+        if (!current) throw new Error(`没有找到文件夹：${id}`)
+        if (parentId) {
+          if (!foldersRef.current.some((folder) => folder.id === parentId)) {
+            throw new Error(`没有找到上级文件夹：${parentId}`)
+          }
+          if (folderDescendantIds(foldersRef.current, id).has(parentId)) {
+            throw new Error('不能把文件夹移动到它自己或它的子文件夹下')
+          }
+        }
+        const next = foldersRef.current.map((folder) =>
+          folder.id === id ? { ...folder, parentId: parentId ?? undefined } : folder,
+        )
+        foldersRef.current = next
+        setFolders(next)
+        return {
+          folder: { ...current, parentId: parentId ?? null },
+          path: folderPathName(next, id),
+        }
+      },
+      listPracticeRecords: (options) => {
+        const safeLimit = Math.max(
+          1,
+          Math.min(2000, Number.isFinite(options.limit) ? options.limit : 200),
+        )
+        const safeOffset = Math.max(0, Number.isFinite(options.offset) ? options.offset : 0)
+        const all = practiceRecordsRef.current.slice().sort((a, b) => b.finishedAt - a.finishedAt)
+        const filtered = all.filter(
+          (record) =>
+            (!options.bankId || record.bankId === options.bankId) &&
+            (!options.mode || record.mode === options.mode),
+        )
+        return {
+          total: filtered.length,
+          offset: safeOffset,
+          limit: safeLimit,
+          records: filtered
+            .slice(safeOffset, safeOffset + safeLimit)
+            .map((record) =>
+              agentPracticeRecordSummary(
+                record,
+                banksRef.current.find((bank) => bank.id === record.bankId),
+                all,
+              ),
+            ),
+        }
+      },
+      getPracticeRecord: (id) => {
+        const record = practiceRecordsRef.current.find((item) => item.id === id)
+        if (!record) throw new Error(`没有找到练习记录：${id}`)
+        return agentPracticeRecordDetail(
+          record,
+          banksRef.current.find((bank) => bank.id === record.bankId),
+          practiceRecordsRef.current,
+        )
+      },
+      createWrongReplay: (recordId) => {
+        const source = practiceRecordsRef.current.find((item) => item.id === recordId)
+        if (!source) throw new Error(`没有找到练习记录：${recordId}`)
+        const bank = banksRef.current.find((item) => item.id === source.bankId)
+        if (!bank) throw new Error(`没有找到题库：${source.bankId}`)
+        const valid = new Set(bank.questions.map((q) => q.id))
+        const wrongItems = source.items.filter(
+          (item) => item.status === 'wrong' && valid.has(item.questionId),
+        )
+        if (!wrongItems.length) throw new Error('这条练习记录没有可再练的错题')
+        const now = Date.now()
+        const record: PracticeRecord = {
+          id: uid(),
+          bankId: source.bankId,
+          mode: 'answer',
+          startedAt: now,
+          finishedAt: now,
+          duration: 0,
+          config: {
+            ...source.config,
+            mode: 'answer',
+            scope: 'wrong',
+            order: 'seq',
+            examCount: wrongItems.length,
+            examMinutes: 0,
+          },
+          items: wrongItems.map((item, index) => ({
+            questionId: item.questionId,
+            number: index + 1,
+            status: 'skipped',
+            userAnswer: '',
+          })),
+          parentRecordId: source.id,
+        }
+        let next = [record, ...practiceRecordsRef.current]
+        const forBank = next.filter((item) => item.bankId === record.bankId)
+        if (forBank.length > 60) {
+          const drop = new Set(forBank.slice(60).map((item) => item.id))
+          next = next.filter((item) => !drop.has(item.id))
+        }
+        practiceRecordsRef.current = next
+        setPracticeRecords(next)
+        return {
+          created: true,
+          recordId: record.id,
+          parentRecordId: source.id,
+          count: record.items.length,
+          record: agentPracticeRecordSummary(record, bank, next),
+        }
+      },
+      deletePracticeRecord: (id) => {
+        const record = practiceRecordsRef.current.find((item) => item.id === id)
+        if (!record) throw new Error(`没有找到练习记录：${id}`)
+        const next = practiceRecordsRef.current.filter((item) => item.id !== id)
+        practiceRecordsRef.current = next
+        setPracticeRecords(next)
+        return { deleted: true, id, parentRecordId: record.parentRecordId ?? null }
       },
       listQuestions: (bankId, { limit, offset }) => {
         const bank = banksRef.current.find((b) => b.id === bankId)
@@ -529,13 +721,13 @@ export function App() {
         if (saved) {
           return { active: true, view: 'practice', ...agentProgressView(bank, saved) }
         }
-        // 进入练习页的第一帧 progress 还没写入，先用 view.resume 兜底
+        // 进入练习页的第一帧 progress 还没写入，先用 view.resume / view.queueIds 兜底
         const resume = currentView.resume
         const fallback: PracticeProgress = {
           bankId: bank.id,
           mode: currentView.config.mode,
           config: currentView.config,
-          queueIds: resume?.queueIds ?? [],
+          queueIds: resume?.queueIds ?? currentView.queueIds ?? [],
           index: resume?.index ?? 0,
           updatedAt: Date.now(),
           ...(resume?.answers ? { answers: resume.answers } : {}),
@@ -596,6 +788,7 @@ export function App() {
       answers?: Record<string, string>
       remainingSeconds?: number
       practice?: PracticeSessionState
+      parentRecordId?: string
     },
   ) => {
     setProgress((prev) => ({
@@ -612,6 +805,7 @@ export function App() {
           ? { remainingSeconds: extra.remainingSeconds }
           : {}),
         ...(extra?.practice ? { practice: extra.practice } : {}),
+        ...(extra?.parentRecordId ? { parentRecordId: extra.parentRecordId } : {}),
       },
     }))
   }
@@ -696,6 +890,9 @@ export function App() {
           : {}),
         ...(saved.practice ? { practice: saved.practice } : {}),
       },
+      ...(saved.parentRecordId
+        ? { branch: { parentRecordId: saved.parentRecordId } }
+        : {}),
     })
   }
 
@@ -753,6 +950,26 @@ export function App() {
   // Agent（本地接口或 JSON 文件）写入题库：合并后立即落盘
   const applyAgentPayload = (parsed: ParsedAgentImport, navigate = true, folderId?: string) => {
     const { banks: next, summary } = applyAgentImport(banksRef.current, parsed)
+    // banks[].folderPath：页面没选「导入到文件夹」时，按 JSON 里的路径建文件夹并放进去
+    // （页面传入的 folderId 优先级更高，命中时忽略 folderPath）
+    if (!folderId) {
+      let nextFolders = foldersRef.current
+      let foldersChanged = false
+      parsed.banks.forEach((parsedBank, index) => {
+        if (!parsedBank.folderPath?.length) return
+        const bankId = summary.banks[index]?.bankId
+        const bankIndex = next.findIndex((bank) => bank.id === bankId)
+        if (bankIndex < 0) return
+        const res = ensureFolderPath(nextFolders, parsedBank.folderPath, null)
+        nextFolders = res.folders
+        if (res.created) foldersChanged = true
+        next[bankIndex] = { ...next[bankIndex], folderId: res.folderId ?? undefined, updatedAt: Date.now() }
+      })
+      if (foldersChanged) {
+        foldersRef.current = nextFolders
+        setFolders(nextFolders)
+      }
+    }
     if (folderId) {
       const targets = new Set(summary.banks.map((item) => item.bankId))
       for (let index = 0; index < next.length; index += 1) {
@@ -831,34 +1048,64 @@ export function App() {
   }
 
   const createBanks = (
-    items: { name: string; questions: ImportedQuestion[] }[],
+    items: { name: string; questions: ImportedQuestion[]; folderPath?: string[] }[],
     folderId?: string,
   ) => {
     if (!items.length) return
     const now = Date.now()
-    const created: Bank[] = items.map((item) => ({
-      id: uid(),
-      name: item.name,
-      createdAt: now,
-      updatedAt: now,
-      folderId,
-      questions: buildQuestions(item.questions),
-    }))
+    let nextFolders = foldersRef.current
+    let createdFolderCount = 0
+    const created: Bank[] = items.map((item) => {
+      let targetFolderId = folderId
+      if (item.folderPath?.length) {
+        const res = ensureFolderPath(nextFolders, item.folderPath, folderId ?? null)
+        nextFolders = res.folders
+        createdFolderCount += res.created
+        targetFolderId = res.folderId ?? folderId
+      }
+      return {
+        id: uid(),
+        name: item.name,
+        createdAt: now,
+        updatedAt: now,
+        folderId: targetFolderId,
+        questions: buildQuestions(item.questions),
+      }
+    })
+    if (nextFolders !== foldersRef.current) {
+      foldersRef.current = nextFolders
+      setFolders(nextFolders)
+    }
     setBanks((prev) => [...prev, ...created])
     setView({ name: 'banks' })
     const count = created.reduce((sum, bank) => sum + bank.questions.length, 0)
-    toast(`已创建 ${created.length} 个题库，共 ${count} 题`, 'ok')
+    toast(
+      `已创建 ${created.length} 个题库，共 ${count} 题${
+        createdFolderCount ? `（新建 ${createdFolderCount} 个文件夹）` : ''
+      }`,
+      'ok',
+    )
   }
 
   const createEmptyBank = (name: string, folderId?: string) => {
     createBank(name, [], folderId)
   }
 
-  const createFolder = (name: string) => {
+  const createFolder = (name: string, parentId?: string | null) => {
     const trimmed = name.trim()
     if (!trimmed) return
-    setFolders((prev) => [...prev, { id: uid(), name: trimmed, createdAt: Date.now() }])
-    toast(`已创建文件夹「${trimmed}」`, 'ok')
+    const parent = parentId ? folders.find((f) => f.id === parentId) : null
+    if (parentId && !parent) return
+    setFolders((prev) => [
+      ...prev,
+      {
+        id: uid(),
+        name: trimmed,
+        createdAt: Date.now(),
+        ...(parent ? { parentId: parent.id } : {}),
+      },
+    ])
+    toast(parent ? `已在「${parent.name}」下创建文件夹「${trimmed}」` : `已创建文件夹「${trimmed}」`, 'ok')
   }
 
   const renameFolder = (id: string, name: string) => {
@@ -869,11 +1116,35 @@ export function App() {
   }
 
   const deleteFolder = (id: string) => {
-    setFolders((prev) => prev.filter((f) => f.id !== id))
+    const target = folders.find((f) => f.id === id)
+    const childCount = folders.filter((f) => f.parentId === id).length
+    setFolders((prev) =>
+      prev
+        .filter((f) => f.id !== id)
+        .map((f) => (f.parentId === id ? { ...f, parentId: target?.parentId } : f)),
+    )
     setBanks((prev) =>
       prev.map((b) => (b.folderId === id ? { ...b, folderId: undefined } : b)),
     )
-    toast('文件夹已删除，题库已移到未分类', 'ok')
+    toast(
+      childCount
+        ? `文件夹已删除，题库已移到根目录，${childCount} 个子文件夹已移到上一级`
+        : '文件夹已删除，题库已移到根目录',
+      'ok',
+    )
+  }
+
+  const moveFolder = (id: string, parentId: string | null) => {
+    if (id === parentId) return
+    if (!folders.some((f) => f.id === id)) return
+    if (parentId) {
+      if (!folders.some((f) => f.id === parentId)) return
+      if (folderDescendantIds(folders, id).has(parentId)) return
+    }
+    setFolders((prev) =>
+      prev.map((f) => (f.id === id ? { ...f, parentId: parentId ?? undefined } : f)),
+    )
+    toast('文件夹已移动', 'ok')
   }
 
   const moveBank = (bankId: string, folderId: string | null) => {
@@ -884,6 +1155,85 @@ export function App() {
           : b,
       ),
     )
+  }
+
+  const reorderDirectory = (folderId: string | null, tokens: string[]) => {
+    setOrderMap((prev) => {
+      const next = { ...prev, [dirOrderKey(folderId)]: tokens }
+      saveOrderMap(next)
+      return next
+    })
+  }
+
+  const batchMoveEntries = (entries: DirEntry[], targetFolderId: string | null) => {
+    const bankIds = new Set(entries.filter((entry) => entry.kind === 'bank').map((entry) => entry.id))
+    const folderIds = new Set(entries.filter((entry) => entry.kind === 'folder').map((entry) => entry.id))
+    const skipped = new Set<string>()
+    if (targetFolderId) {
+      for (const id of folderIds) {
+        if (folderDescendantIds(folders, id).has(targetFolderId)) skipped.add(id)
+      }
+    }
+    if (bankIds.size) {
+      setBanks((prev) =>
+        prev.map((bank) =>
+          bankIds.has(bank.id)
+            ? { ...bank, folderId: targetFolderId ?? undefined, updatedAt: Date.now() }
+            : bank,
+        ),
+      )
+    }
+    if (folderIds.size) {
+      setFolders((prev) =>
+        prev.map((folder) =>
+          folderIds.has(folder.id) && !skipped.has(folder.id)
+            ? { ...folder, parentId: targetFolderId ?? undefined }
+            : folder,
+        ),
+      )
+    }
+    const moved = bankIds.size + folderIds.size - skipped.size
+    const name = targetFolderId ? folderPathName(folders, targetFolderId) || '根目录' : '根目录'
+    toast(
+      skipped.size
+        ? `已移动 ${moved} 项到「${name}」（跳过 ${skipped.size} 个不能移入自身的文件夹）`
+        : `已移动 ${moved} 项到「${name}」`,
+      'ok',
+    )
+  }
+
+  const batchDeleteEntries = (entries: DirEntry[]) => {
+    const bankIds = new Set(entries.filter((entry) => entry.kind === 'bank').map((entry) => entry.id))
+    const folderIds = new Set(entries.filter((entry) => entry.kind === 'folder').map((entry) => entry.id))
+    for (const id of bankIds) {
+      clearProgress(id)
+      deleteBankRecords(id)
+    }
+    setBanks((prev) =>
+      prev
+        .filter((bank) => !bankIds.has(bank.id))
+        .map((bank) =>
+          bank.folderId && folderIds.has(bank.folderId)
+            ? { ...bank, folderId: undefined, updatedAt: Date.now() }
+            : bank,
+        ),
+    )
+    setFolders((prev) => {
+      const parentOf = new Map(prev.map((folder) => [folder.id, folder.parentId]))
+      return prev
+        .filter((folder) => !folderIds.has(folder.id))
+        .map((folder) => {
+          let parent = folder.parentId
+          while (parent && folderIds.has(parent)) parent = parentOf.get(parent)
+          return parent === folder.parentId ? folder : { ...folder, parentId: parent ?? undefined }
+        })
+    })
+    toast(`已删除 ${entries.length} 项`, 'ok')
+  }
+
+  const handleDeleteFolder = (id: string) => {
+    deleteFolder(id)
+    if (view.name === 'folder' && view.folderId === id) setView({ name: 'banks' })
   }
 
   const renameBank = (id: string, name: string) => {
@@ -922,6 +1272,35 @@ export function App() {
     setView({ name: 'practice', bankId, config })
   }
 
+  /** 从一条练习记录里的错题再练：新开一轮答题练习，并记下分支来源 */
+  const startWrongReplay = (record: PracticeRecord) => {
+    const bank = banks.find((b) => b.id === record.bankId)
+    if (!bank) return
+    const valid = new Set(bank.questions.map((q) => q.id))
+    const queueIds = record.items
+      .filter((item) => item.status === 'wrong' && valid.has(item.questionId))
+      .map((item) => item.questionId)
+    if (!queueIds.length) {
+      toast('这一轮没有可再练的错题', 'info')
+      return
+    }
+    setView({
+      name: 'practice',
+      bankId: bank.id,
+      config: {
+        mode: 'answer',
+        order: 'seq',
+        scope: 'wrong',
+        shuffleOptions: record.config.shuffleOptions,
+        examCount: queueIds.length,
+        examMinutes: 0,
+      },
+      queueIds,
+      branch: { parentRecordId: record.id },
+    })
+    toast(`已开始错题再练（${queueIds.length} 题）`, 'ok')
+  }
+
   const activeBank =
     view.name === 'bank' ||
     view.name === 'bankRecords' ||
@@ -945,7 +1324,7 @@ export function App() {
   }, [banks, view])
 
   useEffect(() => {
-    if (view.name === 'folder' && view.folderId && !folders.some((f) => f.id === view.folderId)) {
+    if (view.name === 'folder' && !folders.some((f) => f.id === view.folderId)) {
       setView({ name: 'banks' })
     }
   }, [folders, view])
@@ -960,6 +1339,20 @@ export function App() {
     }
   }, [banks, practiceRecords, view])
 
+  const directoryCallbacks = {
+    onOpenBank: (id: string) => setView({ name: 'bank', bankId: id }),
+    onOpenFolder: (folderId: string) => setView({ name: 'folder', folderId }),
+    onReorder: reorderDirectory,
+    onRenameBank: renameBank,
+    onDeleteBank: deleteBank,
+    onMoveBank: moveBank,
+    onRenameFolder: renameFolder,
+    onMoveFolder: moveFolder,
+    onDeleteFolder: handleDeleteFolder,
+    onBatchMove: batchMoveEntries,
+    onBatchDelete: batchDeleteEntries,
+  }
+
   let page: ReactNode = null
 
   if (view.name === 'banks') {
@@ -967,43 +1360,28 @@ export function App() {
       <BanksPage
         banks={banks}
         folders={folders}
-        onOpenBank={(id) => setView({ name: 'bank', bankId: id })}
-        onOpenFolder={(folderId) => setView({ name: 'folder', folderId })}
-        onOpenImport={() => setView({ name: 'import' })}
-        onNewBank={createEmptyBank}
-        onNewFolder={createFolder}
-        onMoveBank={moveBank}
-        onRenameBank={renameBank}
-        onDeleteBank={deleteBank}
+        orderMap={orderMap}
+        onCreateBank={createEmptyBank}
+        onCreateFolder={createFolder}
+        {...directoryCallbacks}
       />
     )
   } else if (view.name === 'folder') {
-    const activeFolder = view.folderId
-      ? folders.find((f) => f.id === view.folderId) ?? null
-      : null
-    if (!view.folderId || activeFolder) {
-      const folderBanks = view.folderId
-        ? banks.filter((b) => b.folderId === view.folderId)
-        : banks.filter((b) => !b.folderId || !folders.some((f) => f.id === b.folderId))
+    const activeFolder = folders.find((folder) => folder.id === view.folderId) ?? null
+    if (activeFolder) {
       page = (
         <FolderDetailPage
           folder={activeFolder}
-          banks={folderBanks}
+          banks={banks}
           folders={folders}
-          onBack={() => setView({ name: 'banks' })}
-          onOpenBank={(id) => setView({ name: 'bank', bankId: id })}
-          onNewBank={(name) => createEmptyBank(name, view.folderId ?? undefined)}
-          onRenameFolder={(name) => {
-            if (view.folderId) renameFolder(view.folderId, name)
-          }}
-          onDeleteFolder={() => {
-            if (!view.folderId) return
-            deleteFolder(view.folderId)
-            setView({ name: 'banks' })
-          }}
-          onMoveBank={moveBank}
-          onRenameBank={renameBank}
-          onDeleteBank={deleteBank}
+          orderMap={orderMap}
+          onBack={() =>
+            setView(getParentView(view, folders, banks) ?? { name: 'banks' })
+          }
+          onHome={() => setView({ name: 'banks' })}
+          onCreateBank={createEmptyBank}
+          onCreateFolder={createFolder}
+          {...directoryCallbacks}
         />
       )
     }
@@ -1018,7 +1396,10 @@ export function App() {
         onOpenRecord={(record, filter) => openRecord(activeBank.id, record.id, filter)}
         onOpenRecords={() => setView({ name: 'bankRecords', bankId: activeBank.id })}
         onOpenQuestions={() => setView({ name: 'bankQuestions', bankId: activeBank.id })}
-        onBack={() => setView({ name: 'banks' })}
+        onBack={() =>
+          setView(getParentView(view, folders, banks) ?? { name: 'banks' })
+        }
+        onHome={() => setView({ name: 'banks' })}
         onStart={(config) => startPractice(activeBank.id, config)}
         onResume={() => resumePractice(activeBank)}
         onClearProgress={() => clearProgress(activeBank.id)}
@@ -1063,9 +1444,14 @@ export function App() {
         onSaveBatch={createBanks}
         onAgentImport={(payload, folderId) => applyAgentPayload(payload, false, folderId)}
         onRestoreBackup={restoreBackupText}
+        onOpenConnect={() => setView({ name: 'connect' })}
       />
     )
   } else if (view.name === 'practice' && activeBank) {
+    const practiceInitial =
+      view.resume ?? (view.queueIds ? { queueIds: view.queueIds, index: 0 } : undefined)
+    const withBranch = (draft: PracticeRecordDraft): PracticeRecordDraft =>
+      view.branch ? { ...draft, parentRecordId: view.branch.parentRecordId } : draft
     if (view.config.mode === 'exam') {
       page = (
         <ExamPage
@@ -1073,11 +1459,13 @@ export function App() {
           config={view.config}
           settings={settings}
           swipeDistance={settings.swipeDistance}
-          initial={view.resume}
+          initial={practiceInitial}
           onExit={() => setView({ name: 'bank', bankId: activeBank.id })}
           onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
           onApplyResults={(results) => applyResults(activeBank.id, results, 'exam')}
-          onRecord={(draft, recordId) => savePracticeRecord(activeBank.id, draft, recordId)}
+          onRecord={(draft, recordId) =>
+            savePracticeRecord(activeBank.id, withBranch(draft), recordId)
+          }
           onViewRecord={(recordId, filter) =>
             openRecord(activeBank.id, recordId, filter)
           }
@@ -1085,6 +1473,7 @@ export function App() {
             recordProgress(activeBank.id, view.config, 'exam', queueIds, index, {
               answers,
               remainingSeconds,
+              parentRecordId: view.branch?.parentRecordId,
             })
           }
           onFinish={() => clearProgress(activeBank.id)}
@@ -1100,15 +1489,20 @@ export function App() {
           hapticsEnabled={settings.hapticsEnabled !== false}
           focusMode={settings.focusMode === true}
           config={view.config}
-          initial={view.resume}
+          initial={practiceInitial}
           onExit={() => setView({ name: 'bank', bankId: activeBank.id })}
           onApplyResults={(results, mode) => applyResults(activeBank.id, results, mode)}
-          onRecord={(draft, recordId) => savePracticeRecord(activeBank.id, draft, recordId)}
+          onRecord={(draft, recordId) =>
+            savePracticeRecord(activeBank.id, withBranch(draft), recordId)
+          }
           onViewRecord={(recordId, filter) =>
             openRecord(activeBank.id, recordId, filter)
           }
           onProgress={(mode, queueIds, index, practice) =>
-            recordProgress(activeBank.id, view.config, mode, queueIds, index, { practice })
+            recordProgress(activeBank.id, view.config, mode, queueIds, index, {
+              practice,
+              parentRecordId: view.branch?.parentRecordId,
+            })
           }
           onFinish={() => clearProgress(activeBank.id)}
           onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
@@ -1118,15 +1512,25 @@ export function App() {
   } else if (view.name === 'record' && activeBank) {
     const record = practiceRecords.find((r) => r.id === view.recordId)
     if (record) {
+      const parentRecord = record.parentRecordId
+        ? practiceRecords.find((r) => r.id === record.parentRecordId) ?? null
+        : null
+      const childRecords = practiceRecords
+        .filter((r) => r.parentRecordId === record.id)
+        .sort((a, b) => b.finishedAt - a.finishedAt)
       page = (
         <RecordDetailPage
           bank={activeBank}
           record={record}
           initialFilter={view.filter}
+          parentRecord={parentRecord}
+          childRecords={childRecords}
+          onOpenRecord={(recordId) => openRecord(activeBank.id, recordId, undefined, view.from)}
           onBack={() => setView({ name: 'bank', bankId: activeBank.id })}
           onPracticeAgain={() =>
             startPractice(activeBank.id, { ...record.config, mode: record.mode })
           }
+          onPracticeWrong={() => startWrongReplay(record)}
           onDelete={() => {
             deletePracticeRecord(record.id)
             setView({ name: 'bank', bankId: activeBank.id })
@@ -1142,6 +1546,15 @@ export function App() {
         onOpenAbout={() => setView({ name: 'about' })}
       />
     )
+  } else if (view.name === 'connect') {
+    page = (
+      <ConnectPage
+        settings={settings}
+        banks={banks}
+        folders={folders}
+        onSave={setSettings}
+      />
+    )
   } else if (view.name === 'settings') {
     page = (
       <SettingsPage
@@ -1155,13 +1568,8 @@ export function App() {
         resolvedTheme={resolvedTheme}
         onSave={setSettings}
         onThemeChange={setTheme}
-        onOpenSync={() => setView({ name: 'sync' })}
         onBack={() => setView({ name: 'me' })}
       />
-    )
-  } else if (view.name === 'sync') {
-    page = (
-      <SyncPage banks={banks} folders={folders} onBack={() => setView({ name: 'settings' })} />
     )
   } else if (view.name === 'about') {
     page = (
@@ -1180,12 +1588,12 @@ export function App() {
     view.name === 'bankQuestions' ||
     view.name === 'practice' ||
     view.name === 'record'
+  const connectActive = view.name === 'connect'
   const meActive =
     view.name === 'me' ||
     view.name === 'settings' ||
-    view.name === 'sync' ||
     view.name === 'about'
-  const activeTab = meActive ? 2 : view.name === 'import' ? 1 : 0
+  const activeTab = meActive ? 3 : connectActive ? 2 : view.name === 'import' ? 1 : 0
 
   const sidebarCollapsed = sidebar.collapsed || (secondaryView && !secondaryExpanded)
   const sidebarWidth = sidebarCollapsed ? SIDEBAR_COLLAPSED : sidebar.width
@@ -1242,6 +1650,14 @@ export function App() {
           >
             <ArrowDownToLine size={18} />
             <span className="nav-text">导入</span>
+          </button>
+          <button
+            className={`nav-item${connectActive ? ' active' : ''}`}
+            onClick={() => setView({ name: 'connect' })}
+            title={sidebarCollapsed ? '互联' : undefined}
+          >
+            <Cable size={18} />
+            <span className="nav-text">互联</span>
           </button>
           <button
             className={`nav-item${meActive ? ' active' : ''}`}

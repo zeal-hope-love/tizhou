@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { BookOpen, MoreHorizontal, Sparkles } from 'lucide-react'
 import type { Bank, Folder } from '../types'
 import { accuracyOf, formatDate, truncate } from '../lib/utils'
+import { folderOptions } from '../lib/folders'
 import { tapFeedback } from '../lib/haptics'
 import { Progress } from './ui'
 
@@ -24,6 +25,7 @@ export function BankCard({
   const ai = bank.questions.filter((q) => q.aiGenerated).length
   const effectiveFolderId =
     bank.folderId && folders.some((f) => f.id === bank.folderId) ? bank.folderId : ''
+  const folderChoices = folderOptions(folders)
 
   // 触屏长按：按住 500ms 弹操作面板；手指移动超过 10px 视为滚动，取消
   const longPressTimer = useRef<number | null>(null)
@@ -137,10 +139,10 @@ export function BankCard({
             aria-label="移动到文件夹"
             title="移动到文件夹"
           >
-            <option value="">未分类</option>
-            {folders.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
+            <option value="">根目录</option>
+            {folderChoices.map((option) => (
+              <option key={option.id} value={option.id}>
+                {'　'.repeat(option.depth) + option.name}
               </option>
             ))}
           </select>

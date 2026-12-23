@@ -1,0 +1,206 @@
+/* 错题再练分支相关的补充样式（在 styles.css 之后加载） */
+
+.record-branch-card {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 13px 16px;
+}
+
+.record-branch-line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.record-branch-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  border: 1px solid rgba(124, 157, 255, 0.28);
+  background: rgba(124, 157, 255, 0.14);
+  color: var(--accent);
+}
+
+.record-branch-text {
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.record-branch-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: auto;
+  padding: 4px 10px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+@media (hover: hover) {
+  .record-branch-link:hover {
+    border-color: var(--border-strong);
+    background: var(--panel);
+  }
+}
+
+.record-branch-link:focus-visible,
+.record-child-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.record-branch-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid rgba(124, 157, 255, 0.3);
+  border-radius: 999px;
+  background: rgba(124, 157, 255, 0.12);
+  color: #cdd8ff;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.record-branch-tag svg {
+  flex-shrink: 0;
+}
+
+.record-row-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.record-row-title-row .record-row-title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.record-children {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.record-branch-line + .record-children {
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.record-children-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.record-children-head svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.record-children-list {
+  display: grid;
+  gap: 6px;
+}
+
+.record-child-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+@media (hover: hover) {
+  .record-child-row:hover {
+    border-color: var(--border-strong);
+    background: var(--panel-hover);
+  }
+}
+
+.record-child-time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.record-child-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.record-child-row > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+[data-theme='light'] .record-branch-tag {
+  border-color: rgba(79, 110, 247, 0.28);
+  background: rgba(79, 110, 247, 0.1);
+  color: #2f4bd0;
+}
+
+[data-theme='light'] .record-child-row {
+  background: rgba(255, 255, 255, 0.5);
+}
+
+@media (max-width: 720px) {
+  .record-branch-card {
+    padding: 12px 13px;
+  }
+
+  .record-branch-link {
+    margin-left: 0;
+  }
+
+  .record-child-summary {
+    white-space: normal;
+  }
+}

@@ -4,6 +4,7 @@ import type {
   PracticeRecordItem,
   RecordFilter,
 } from '../types'
+import { formatShortDateTime } from './utils'
 
 export const RECORD_MODE_LABEL: Record<PracticeRecord['mode'], string> = {
   answer: '答题练习',
@@ -206,5 +207,23 @@ export function normalizePracticeRecord(raw: unknown): PracticeRecord | null {
         typeof rawConfig.examMinutes === 'number' ? rawConfig.examMinutes : 30,
     },
     items,
+    ...(typeof r.parentRecordId === 'string' && r.parentRecordId
+      ? { parentRecordId: r.parentRecordId }
+      : {}),
   }
+}
+
+/** 是否由「错题再练」分支产生 */
+export function isWrongReplay(record: PracticeRecord): boolean {
+  return Boolean(record.parentRecordId)
+}
+
+/** 练习记录行里的分支来源文案；普通记录返回空串 */
+export function recordBranchText(
+  record: PracticeRecord,
+  parent?: PracticeRecord | null,
+): string {
+  if (!record.parentRecordId) return ''
+  if (!parent) return '错题再练 · 原练习记录已删除'
+  return `错题再练 · 来自 ${formatShortDateTime(parent.finishedAt)} ${RECORD_MODE_LABEL[parent.mode]}`
 }

@@ -5,20 +5,24 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  GitBranch,
   Minus,
   RotateCcw,
   Trash2,
   X,
 } from 'lucide-react'
 import type { Bank, PracticeRecord, PracticeRecordItem, Question, RecordFilter } from '../types'
-import { answerDisplay, formatDateTime } from '../lib/utils'
+import { answerDisplay, formatDateTime, formatShortDateTime } from '../lib/utils'
 import { formatClockDuration } from '../lib/study'
 import {
   RECORD_MODE_LABEL,
+  isWrongReplay,
+  recordBranchText,
   recordConfigText,
   recordCounts,
   recordFilters,
   recordPrimaryDisplay,
+  recordShortSummary,
   recordStatusLabel,
 } from '../lib/records'
 import { Modal } from '../components/Modal'
@@ -29,8 +33,14 @@ interface Props {
   bank: Bank
   record: PracticeRecord
   initialFilter?: RecordFilter
+  /** 由「错题再练」分支产生时的原练习记录；原记录已删除时为 null */
+  parentRecord?: PracticeRecord | null
+  /** 由本轮错题再练产生的子记录 */
+  childRecords?: PracticeRecord[]
+  onOpenRecord?: (recordId: string) => void
   onBack: () => void
   onPracticeAgain: () => void
+  onPracticeWrong?: () => void
   onDelete: () => void
 }
 
@@ -140,8 +150,12 @@ export function RecordDetailPage({
   bank,
   record,
   initialFilter,
+  parentRecord = null,
+  childRecords = [],
+  onOpenRecord,
   onBack,
   onPracticeAgain,
+  onPracticeWrong,
   onDelete,
 }: Props) {
   const toast = useToast()
@@ -167,6 +181,10 @@ export function RecordDetailPage({
   const questionMap = useMemo(
     () => new Map(bank.questions.map((q) => [q.id, q])),
     [bank.questions],
+  )
+  const branchChildren = useMemo(
+    () => childRecords.slice().sort((a, b) => b.finishedAt - a.finishedAt),
+    [childRecords],
   )
   const openItem = openId
     ? record.items.find((item) => item.questionId === openId) ?? null
@@ -201,6 +219,15 @@ export function RecordDetailPage({
           <button className="btn btn-ghost btn-sm" onClick={onPracticeAgain}>
             <RotateCcw size={15} /> 再练一次
           </button>
+          {counts.wrong > 0 && (
+            <button
+              className="btn btn-primary btn-sm record-replay-btn"
+              onClick={() => onPracticeWrong?.()}
+              title={`把本轮的 ${counts.wrong} 道错题再练一遍`}
+            >
+              <GitBranch size={15} /> 错题再练 {counts.wrong}
+            </button>
+          )}
           <button
             className="icon-btn danger"
             onClick={() => setDeleteOpen(true)}
@@ -233,6 +260,55 @@ export function RecordDetailPage({
           </div>
         </div>
       </section>
+
+      {(isWrongReplay(record) || branchChildren.length > 0) && (
+        <section className="card record-branch-card">
+          {isWrongReplay(record) && (
+            <div className="record-branch-line">
+              <span className="record-branch-icon" aria-hidden="true">
+                <GitBranch size={15} />
+              </span>
+              <span className="record-branch-text">
+                {recordBranchText(record, parentRecord)}
+              </span>
+              {parentRecord && (
+                <button
+                  type="button"
+                  className="record-branch-link"
+                  onClick={() => onOpenRecord?.(parentRecord.id)}
+                >
+                  查看原练习
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+          {branchChildren.length > 0 && (
+            <div className="record-children">
+              <div className="record-children-head">
+                <GitBranch size={14} aria-hidden="true" />
+                <span>由本轮错题再练（{branchChildren.length}）</span>
+              </div>
+              <div className="record-children-list">
+                {branchChildren.map((child) => (
+                  <button
+                    key={child.id}
+                    type="button"
+                    className="record-child-row"
+                    onClick={() => onOpenRecord?.(child.id)}
+                  >
+                    <span className="record-child-time">
+                      {formatShortDateTime(child.finishedAt)}
+                    </span>
+                    <span className="record-child-summary">{recordShortSummary(child)}</span>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="record-filters" role="tablist" aria-label="按作答结果筛选">
         {filters.map((f) => (

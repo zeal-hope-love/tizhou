@@ -1,0 +1,207 @@
+/* 嵌套文件夹补充样式（main.tsx 在 styles.css 之后引入） */
+
+/* ---------- 首页：根文件夹下的子文件夹树 ---------- */
+.folder-subtree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.folder-subitem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+@media (hover: hover) {
+  .folder-subitem:hover {
+    background: var(--panel-hover);
+  }
+}
+
+.folder-subitem-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.folder-subcount {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.folder-subitem-go {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.folder-empty.folder-subtree-hint {
+  margin: 12px 2px 2px;
+  padding: 4px 6px 0;
+  text-align: left;
+}
+
+/* ---------- 文件夹详情页：面包屑 ---------- */
+.folder-breadcrumb {
+  margin: -8px 2px 16px;
+}
+
+.folder-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.folder-crumb {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (hover: hover) {
+  button.folder-crumb:hover {
+    color: var(--text);
+    background: var(--panel);
+  }
+}
+
+.folder-crumb.current {
+  color: var(--text);
+  font-weight: 700;
+  cursor: default;
+}
+
+.folder-crumb-sep {
+  flex-shrink: 0;
+  color: var(--muted);
+  opacity: 0.65;
+}
+
+/* ---------- 文件夹详情页：子文件夹列表 ---------- */
+.folder-subfolder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+}
+
+.folder-subfolder-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+@media (hover: hover) {
+  .folder-subfolder-row:hover {
+    background: var(--panel-hover);
+  }
+}
+
+.folder-subfolder-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-hover);
+  color: var(--accent);
+}
+
+.folder-subfolder-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.folder-subfolder-name {
+  font-size: 14.5px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-subfolder-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.folder-subfolder-go {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.folder-subfolder-empty {
+  margin: 0 2px 8px;
+}
+
+/* ---------- 文件夹详情页：头部操作按钮 ---------- */
+.folder-head-action {
+  gap: 4px;
+}
+
+@media (max-width: 980px) {
+  .folder-head-action {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .folder-head-action span {
+    display: none;
+  }
+}

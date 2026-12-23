@@ -1,20 +1,20 @@
 import { useRef, useState } from 'react'
 import {
   ArrowLeft,
-  Download,
-  FileJson,
+  ChevronRight,
   FileSpreadsheet,
-  FileText,
   Pencil,
+  Sparkles,
   Trash2,
   UploadCloud,
 } from 'lucide-react'
-import * as XLSX from 'xlsx'
 import type { Bank, Folder, QuestionDraft } from '../types'
 import { answerDisplay, TYPE_LABEL, truncate, uid } from '../lib/utils'
 import { parseFile } from '../lib/parse'
+import { filesFromDataTransfer, filesFromInput, type PickedFile } from '../lib/dirImport'
 import { parseAgentImport, type ParsedAgentImport } from '../lib/agent'
 import { looksLikeBackup } from '../lib/backup'
+import { FolderSelect } from '../components/FolderSelect'
 import { QuestionEditor } from '../components/QuestionEditor'
 import { TypeBadge, MissingBadge } from '../components/ui'
 import { useToast } from '../components/Toast'
@@ -22,6 +22,15 @@ import { useToast } from '../components/Toast'
 interface DraftItem extends QuestionDraft {
   id: string
   sourceName: string
+  sourcePath?: string[]
+  sourceKey: string
+}
+
+interface SourceGroup {
+  key: string
+  name: string
+  path?: string[]
+  count: number
 }
 
 interface Props {
@@ -35,31 +44,19 @@ interface Props {
   ) => void
   onAppend: (bankId: string, questions: (QuestionDraft & { aiGenerated?: boolean })[]) => void
   onSaveBatch: (
-    items: { name: string; questions: (QuestionDraft & { aiGenerated?: boolean })[] }[],
+    items: {
+      name: string
+      questions: (QuestionDraft & { aiGenerated?: boolean })[]
+      folderPath?: string[]
+    }[],
     folderId?: string,
   ) => void
   /** Agent 导出的 JSON：直接写入题库，不走预览 */
   onAgentImport: (payload: ParsedAgentImport, folderId?: string) => unknown
   /** 题库备份 JSON：合并恢复题库、文件夹与答题记录 */
   onRestoreBackup: (text: string) => unknown
-}
-
-function downloadTemplate() {
-  const rows = [
-    ['题型', '题目', '选项A', '选项B', '选项C', '选项D', '答案', '解析'],
-    ['单选题', '示例：以下哪个是编程语言？', 'Python', 'HTML', 'CSS', 'HTTP', 'A', 'Python 是编程语言。'],
-    ['多选题', '示例：以下属于关系型数据库的是？', 'MySQL', 'PostgreSQL', 'MongoDB', 'Redis', 'AB', 'MySQL 与 PostgreSQL 为关系型数据库。'],
-    ['判断题', '示例：HTTP 是无状态协议。', '', '', '', '', '对', 'HTTP 本身不保存请求状态。'],
-    ['填空题', '示例：IPv4 地址长度为 ____ 位。', '', '', '', '', '32', ''],
-    ['简答题', '示例：简述 TCP 三次握手的过程。', '', '', '', '', '客户端发送 SYN，服务器回复 SYN+ACK，客户端回复 ACK。', ''],
-  ]
-  const sheet = XLSX.utils.aoa_to_sheet(rows)
-  sheet['!cols'] = [
-    { wch: 10 }, { wch: 50 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 12 }, { wch: 40 },
-  ]
-  const workbook = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(workbook, sheet, '题库')
-  XLSX.writeFile(workbook, '题舟-题库导入模板.xlsx')
+  /** 跳到「互联」页用 Agent 接口导入 */
+  onOpenConnect?: () => void
 }
 
 export function ImportPage({
@@ -71,6 +68,7 @@ export function ImportPage({
   onSaveBatch,
   onAgentImport,
   onRestoreBackup,
+  onOpenConnect,
 }: Props) {
   const toast = useToast()
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -85,20 +83,31 @@ export function ImportPage({
 
   const missingCount = drafts.filter((d) => !d.answer).length
   const inReview = drafts.length > 0
-  const sourceNames = Array.from(new Set(drafts.map((d) => d.sourceName)))
-  const multipleSources = sourceNames.length > 1
+  const sourceGroups: SourceGroup[] = []
+  const sourceSeen = new Map<string, SourceGroup>()
+  for (const draft of drafts) {
+    let group = sourceSeen.get(draft.sourceKey)
+    if (!group) {
+      group = { key: draft.sourceKey, name: draft.sourceName, path: draft.sourcePath, count: 0 }
+      sourceSeen.set(draft.sourceKey, group)
+      sourceGroups.push(group)
+    }
+    group.count += 1
+  }
+  const multipleSources = sourceGroups.length > 1
+  const hasSourcePath = sourceGroups.some((group) => group.path?.length)
   const perFileMode = !bank && multipleSources && perFile
 
   const stripExt = (name: string) => name.replace(/\.[^.]+$/, '')
 
-  const handleFiles = async (files: File[]) => {
-    const jsonFiles = files.filter((f) => /\.json$/i.test(f.name))
+  const handlePickedFiles = async (picked: PickedFile[]) => {
+    const jsonFiles = picked.filter((f) => /\.json$/i.test(f.file.name))
     if (jsonFiles.length) {
       // Agent 导出的 JSON 直接写入题库，不进入预览
       setParsing(true)
       setError('')
       try {
-        for (const file of jsonFiles) {
+        for (const { file } of jsonFiles) {
           const text = await file.text()
           let raw: unknown
           try {
@@ -113,7 +122,7 @@ export function ImportPage({
             onAgentImport(parseAgentImport(raw), folderId || undefined)
           }
         }
-        if (files.length > jsonFiles.length) {
+        if (picked.length > jsonFiles.length) {
           toast('JSON 已直接写入题库，其余文件请单独拖入', 'info')
         }
       } catch (err) {
@@ -124,9 +133,9 @@ export function ImportPage({
       return
     }
 
-    const list = files.filter((f) => /\.(xlsx|xls|csv|docx|pdf|txt|md)$/i.test(f.name))
+    const list = picked.filter((f) => /\.(xlsx|xls|csv|docx|pdf|txt|md)$/i.test(f.file.name))
     if (!list.length) {
-      setError('请选择 Excel、Word、PDF、CSV、TXT、Markdown 或 Agent 导出的 JSON 文件')
+      setError('请选择支持的格式：Excel、Word、PDF、CSV、TXT、Markdown、JSON')
       return
     }
     setParsing(true)
@@ -134,33 +143,39 @@ export function ImportPage({
     const items: DraftItem[] = []
     const failed: string[] = []
     const failedDetails: { name: string; reason: string }[] = []
-    for (const file of list) {
+    for (const entry of list) {
       try {
-        const result = await parseFile(file)
-        const sourceName = result.sourceName || file.name
+        const result = await parseFile(entry.file)
+        const sourceName = result.sourceName || entry.file.name
+        const sourcePath = entry.path.length ? entry.path : undefined
+        const sourceKey = [...entry.path, sourceName].join('/')
         items.push(
           ...result.questions.map((q) => ({
             ...q,
             id: uid(),
             sourceName,
+            sourcePath,
+            sourceKey,
           })),
         )
         if (result.warnings.length) toast(result.warnings.join('；'), 'info')
       } catch (err) {
-        failed.push(file.name)
+        failed.push(entry.file.name)
         const reason = err instanceof Error ? err.message.trim() : ''
-        if (reason) failedDetails.push({ name: file.name, reason })
+        if (reason) failedDetails.push({ name: entry.file.name, reason })
       }
     }
     if (items.length) {
       setDrafts(items)
-      const names = Array.from(new Set(items.map((item) => item.sourceName)))
+      const keys = Array.from(new Set(items.map((item) => item.sourceKey)))
       if (!bank && !bankName.trim()) {
-        setBankName(names.length === 1 ? stripExt(names[0]) : `批量导入 ${names.length} 个题库`)
+        setBankName(
+          keys.length === 1 ? stripExt(items[0].sourceName) : `批量导入 ${keys.length} 个题库`,
+        )
       }
-      setPerFile(names.length > 1)
+      setPerFile(keys.length > 1)
       toast(
-        `已识别 ${items.length} 道题${names.length > 1 ? `（${names.length} 个文件）` : ''}`,
+        `已识别 ${items.length} 道题${keys.length > 1 ? `（${keys.length} 个文件）` : ''}`,
         'ok',
       )
     } else {
@@ -183,8 +198,22 @@ export function ImportPage({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault()
     setDragOver(false)
-    const files = Array.from(e.dataTransfer.files ?? [])
-    if (files.length) void handleFiles(files)
+    const dt = e.dataTransfer
+    const items = dt?.items
+    const first = items && items.length ? items[0] : null
+    if (first && typeof first.webkitGetAsEntry === 'function') {
+      void (async () => {
+        try {
+          const picked = await filesFromDataTransfer(dt)
+          if (picked.length) await handlePickedFiles(picked)
+        } catch (err) {
+          setError(err instanceof Error ? err.message : '读取拖入的文件夹失败')
+        }
+      })()
+      return
+    }
+    const files = Array.from(dt?.files ?? [])
+    if (files.length) void handlePickedFiles(files.map((file) => ({ file, path: [] })))
   }
 
   const toQuestions = (list: DraftItem[]) =>
@@ -206,8 +235,8 @@ export function ImportPage({
     }
     if (perFileMode) {
       const used = new Set<string>()
-      const groups = sourceNames.map((sourceName) => {
-        const base = stripExt(sourceName) || '未命名题库'
+      const groups = sourceGroups.map((group) => {
+        const base = stripExt(group.name) || '未命名题库'
         let name = base
         let suffix = 2
         while (used.has(name)) {
@@ -217,7 +246,8 @@ export function ImportPage({
         used.add(name)
         return {
           name,
-          questions: toQuestions(drafts.filter((d) => d.sourceName === sourceName)),
+          questions: toQuestions(drafts.filter((d) => d.sourceKey === group.key)),
+          folderPath: group.path,
         }
       })
       onSaveBatch(groups, folderId || undefined)
@@ -243,6 +273,16 @@ export function ImportPage({
 
       {!inReview && (
         <div className="card import-card">
+          {onOpenConnect && (
+            <button type="button" className="import-agent" onClick={onOpenConnect}>
+              <span className="import-agent-icon">
+                <Sparkles size={16} />
+              </span>
+              <span className="import-agent-text">让 AI 直接整理题库</span>
+              <ChevronRight size={15} className="import-agent-chevron" />
+            </button>
+          )}
+
           <div
             className={`dropzone${dragOver ? ' dropzone-active' : ''}`}
             onDragOver={(e) => {
@@ -266,18 +306,15 @@ export function ImportPage({
               hidden
               onChange={(e) => {
                 const files = Array.from(e.target.files ?? [])
-                if (files.length) void handleFiles(files)
+                if (files.length) void handlePickedFiles(filesFromInput(files))
                 e.target.value = ''
               }}
             />
             <div className="dropzone-icon">
               {parsing ? <UploadCloud size={30} /> : <FileSpreadsheet size={30} />}
             </div>
-            <h3>{parsing ? '正在解析文件…' : '拖拽文件到这里，或点击选择（可多选）'}</h3>
-            <p>支持 Excel、Word、PDF、TXT、Markdown、JSON</p>
-            <p className="dropzone-hint">
-              PDF 只识别文字层，没有识别到文字时可能是图片 PDF
-            </p>
+            <h3>{parsing ? '正在解析…' : '点击或拖入文件 / 文件夹'}</h3>
+            <p>Excel · Word · PDF · CSV · TXT · JSON</p>
           </div>
 
           {error && <div className="alert alert-err">{error}</div>}
@@ -286,49 +323,34 @@ export function ImportPage({
             <div className="form-row">
               <label className="field">
                 <span>导入到文件夹</span>
-                <select value={folderId} onChange={(e) => setFolderId(e.target.value)}>
-                  <option value="">未分类</option>
-                  {folders.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
+                <FolderSelect
+                  folders={folders}
+                  value={folderId}
+                  onChange={setFolderId}
+                  emptyLabel="根目录"
+                />
               </label>
             </div>
           )}
 
-          <div className="import-tips">
-            <div className="import-tip">
-              <FileText size={18} />
-              <div>
-                <strong>题目格式</strong>
-                <p>每道题以「1.」「2、」等编号开头，答案行以「答案：」或「参考答案：」开头。</p>
-              </div>
+          <div className="import-formats">
+            <div className="import-format-group">
+              <div className="import-format-title">支持</div>
+              <ul className="import-format-list">
+                <li className="import-format-item">Excel / CSV · Word · TXT / Markdown</li>
+                <li className="import-format-item">PDF（需文字层）</li>
+                <li className="import-format-item">JSON 备份（合并恢复）</li>
+              </ul>
             </div>
-            <div className="import-tip">
-              <FileJson size={18} />
-              <div>
-                <strong>JSON 导入</strong>
-                <p>
-                  备份文件会合并恢复题库与答题记录；Agent 导出的题库 JSON 会直接写入。
-                </p>
-              </div>
-            </div>
-            <div className="import-tip">
-              <FileSpreadsheet size={18} />
-              <div>
-                <strong>Excel 模板</strong>
-                <p>推荐使用模板：题型、题目、选项 A–D、答案、解析分列填写。</p>
-              </div>
+            <div className="import-format-group">
+              <div className="import-format-title">不支持</div>
+              <ul className="import-format-list">
+                <li className="import-format-item">扫描件 / 图片 PDF</li>
+                <li className="import-format-item">旧版 .doc</li>
+              </ul>
             </div>
           </div>
 
-          <div className="import-actions">
-            <button className="btn btn-soft" onClick={downloadTemplate}>
-              <Download size={16} /> 下载 Excel 模板
-            </button>
-          </div>
         </div>
       )}
 
@@ -346,7 +368,7 @@ export function ImportPage({
                   <span>
                     <strong>每个文件生成一个独立题库</strong>
                     <p className="muted small">
-                      关闭后会把这些文件里的 {drafts.length} 道题合并到一个题库。
+                      关闭后合并为一个题库。
                     </p>
                   </span>
                 </label>
@@ -359,30 +381,25 @@ export function ImportPage({
                       <input
                         value={bankName}
                         onChange={(e) => setBankName(e.target.value)}
-                        placeholder="给这个题库起个名字"
+                        placeholder="输入题库名称"
                       />
                     </label>
                   )}
                   <label className="field">
                     <span>保存到文件夹</span>
-                    <select
+                    <FolderSelect
+                      folders={folders}
                       value={folderId}
-                      onChange={(e) => setFolderId(e.target.value)}
-                    >
-                      <option value="">未分类</option>
-                      {folders.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setFolderId}
+                      emptyLabel="根目录"
+                    />
                   </label>
                 </div>
               )}
               <div className="review-stats">
                 <span className="stat-pill">共 {drafts.length} 题</span>
                 {multipleSources && (
-                  <span className="stat-pill">{sourceNames.length} 个文件</span>
+                  <span className="stat-pill">{sourceGroups.length} 个文件</span>
                 )}
                 {missingCount > 0 ? (
                   <span className="stat-pill stat-warn">{missingCount} 题缺答案</span>
@@ -392,12 +409,20 @@ export function ImportPage({
               </div>
               {multipleSources && (
                 <div className="batch-files">
-                  {sourceNames.map((name) => (
-                    <span className="stat-pill" key={name}>
-                      {stripExt(name)} · {drafts.filter((d) => d.sourceName === name).length} 题
-                    </span>
-                  ))}
+                  {sourceGroups.map((group) => {
+                    const label = group.path?.length
+                      ? `${group.path.join(' / ')} / ${stripExt(group.name)}`
+                      : stripExt(group.name)
+                    return (
+                      <span className="stat-pill" key={group.key}>
+                        {label} · {group.count} 题
+                      </span>
+                    )
+                  })}
                 </div>
+              )}
+              {!bank && perFileMode && hasSourcePath && (
+                <p className="muted small">将按目录层级新建文件夹</p>
               )}
             </div>
             <div className="review-actions">
@@ -405,14 +430,14 @@ export function ImportPage({
                 重新选择文件
               </button>
               <button className="btn btn-primary" onClick={handleSave}>
-                {perFileMode ? `保存为 ${sourceNames.length} 个题库` : '保存到题库'}
+                {perFileMode ? `保存为 ${sourceGroups.length} 个题库` : '保存到题库'}
               </button>
             </div>
           </div>
 
           {missingCount > 0 && (
             <div className="alert alert-info">
-              有 {missingCount} 道题缺少答案，可逐题编辑补充；也可以在 Agent 里整理好答案后重新导出 JSON。
+              有 {missingCount} 道题缺答案：可逐题编辑补充，或用 Agent 补全后重新导入。
             </div>
           )}
 
@@ -477,8 +502,8 @@ export function ImportPage({
 
       {inReview && (
         <p className="footnote">
-          当前共 {drafts.length} 题
-          {multipleSources ? `，来自 ${sourceNames.length} 个文件` : ''}，题型：
+          共 {drafts.length} 题
+          {multipleSources ? ` · ${sourceGroups.length} 个文件` : ''} · 题型：
           {Array.from(new Set(drafts.map((d) => TYPE_LABEL[d.type]))).join(' / ')}
         </p>
       )}

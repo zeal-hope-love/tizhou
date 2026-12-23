@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRightLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   Loader2,
   Monitor,
@@ -21,6 +23,8 @@ import { detectPlatform, PLATFORM_LABEL, type Platform } from '../lib/update'
 import { isAppPlatform } from '../lib/lan'
 import { canUseHarmonyScan, scanWithHarmony } from '../lib/harmonyScan'
 import { useSyncSession } from '../components/SyncSessionProvider'
+import { FolderSelect } from '../components/FolderSelect'
+import { buildPeerFolderTree, type SyncFolderNode } from '../lib/syncTree'
 import { ScanDialog } from '../components/ScanDialog'
 import { QrCode } from '../components/QrCode'
 import { Modal } from '../components/Modal'
@@ -29,7 +33,9 @@ import { useToast } from '../components/Toast'
 interface Props {
   banks: Bank[]
   folders: Folder[]
-  onBack: () => void
+  onBack?: () => void
+  /** 嵌入「连接」页时不再显示自己的页头 */
+  embedded?: boolean
 }
 
 function platformLabel(value: string): string {
@@ -37,7 +43,7 @@ function platformLabel(value: string): string {
   return '未知端'
 }
 
-export function SyncPage({ banks, folders, onBack }: Props) {
+export function SyncPage({ banks, folders, onBack, embedded = false }: Props) {
   const sync = useSyncSession()
   const toast = useToast()
   const [ipInput, setIpInput] = useState('')
@@ -46,6 +52,8 @@ export function SyncPage({ banks, folders, onBack }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [includeRecords, setIncludeHistory] = useState(false)
   const [importFolderId, setImportFolderId] = useState('')
+  const [importMode, setImportMode] = useState<'keep' | 'target'>('keep')
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [submitting, setSubmitting] = useState(false)
   const appMode = isAppPlatform()
 
@@ -85,6 +93,10 @@ export function SyncPage({ banks, folders, onBack }: Props) {
     setSelected(new Set(sync.peerBanks.map((bank) => bank.id)))
   }, [sync.peerBanks])
 
+  useEffect(() => {
+    setCollapsed(new Set())
+  }, [sync.peerFolders])
+
   // 配对成功后自动收起二维码 / 扫码弹层，直接露出题库选择界面
   useEffect(() => {
     if (sync.linkState === 'connected') {
@@ -105,10 +117,47 @@ export function SyncPage({ banks, folders, onBack }: Props) {
   const selectAll = () => setSelected(new Set(sync.peerBanks.map((bank) => bank.id)))
   const clearAll = () => setSelected(new Set())
 
+  const toggleFolder = (bankIds: string[]) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      const all = bankIds.length > 0 && bankIds.every((id) => prev.has(id))
+      for (const id of bankIds) {
+        if (all) next.delete(id)
+        else next.add(id)
+      }
+      return next
+    })
+  }
+
+  const toggleCollapsed = (id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const peerTree =
+    sync.peerFolders.length > 0 ? buildPeerFolderTree(sync.peerBanks, sync.peerFolders) : null
+  const visibleFolders: { node: SyncFolderNode; hasChildren: boolean }[] = []
+  if (peerTree) {
+    let hideDepth = -1
+    peerTree.folders.forEach((node, index) => {
+      if (hideDepth >= 0 && node.depth > hideDepth) return
+      hideDepth = -1
+      const hasChildren =
+        index + 1 < peerTree.folders.length && peerTree.folders[index + 1].depth > node.depth
+      visibleFolders.push({ node, hasChildren })
+      if (hasChildren && collapsed.has(node.id)) hideDepth = node.depth
+    })
+  }
+
   const handleImport = () => {
     const ids = Array.from(selected)
     if (!ids.length) return
-    sync.importBanks(ids, includeRecords, importFolderId || null)
+    if (importMode === 'keep') sync.importBanks(ids, includeRecords, undefined)
+    else sync.importBanks(ids, includeRecords, importFolderId || null)
   }
 
   const handleIpConnect = async () => {
@@ -123,13 +172,15 @@ export function SyncPage({ banks, folders, onBack }: Props) {
   }
 
   return (
-    <div className="page sync-page">
-      <div className="page-head">
-        <button className="btn btn-ghost" onClick={onBack}>
-          <ArrowLeft size={16} /> 返回
-        </button>
-        <h1>设备同步</h1>
-      </div>
+    <div className={embedded ? 'sync-page sync-page-embedded' : 'page sync-page'}>
+      {!embedded && (
+        <div className="page-head">
+          <button className="btn btn-ghost" onClick={onBack}>
+            <ArrowLeft size={16} /> 返回
+          </button>
+          <h1>设备同步</h1>
+        </div>
+      )}
 
       <section className="card settings-card">
         <div className="settings-head sync-switch-head">
@@ -139,8 +190,8 @@ export function SyncPage({ banks, folders, onBack }: Props) {
             </h2>
             <p className="muted small">
               {appMode
-                ? '打开后自动在局域网广播本机并搜索附近设备；点附近设备配对，或互相扫二维码直连。'
-                : '网页端用「网页直连」：扫应用端的二维码，或输入应用端的 IP，一次连上，不再需要连接码。'}
+                ? '打开开关，自动搜索附近设备配对，或扫码直连。'
+                : '扫应用端二维码，或输入应用端 IP 连接。'}
             </p>
           </div>
           <button
@@ -164,11 +215,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
               本机：{banks.length} 个题库 · {questionCount} 道题
             </span>
           </div>
-        ) : (
-          <p className="muted small sync-off-hint">
-            打开开关后开始搜索与配对；传输只在同一个局域网内进行，不消耗流量。
-          </p>
-        )}
+        ) : null}
       </section>
 
       {sync.enabled && sync.error && (
@@ -201,7 +248,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
 
           {sync.devices.length === 0 ? (
             <p className="muted small">
-              还没有发现设备。请确认对方也打开了「局域网同步」，并且两台设备连接同一个 Wi-Fi。
+              没发现设备：请确认对方已打开「局域网同步」，并连接同一 Wi-Fi。
             </p>
           ) : (
             <ul className="sync-bank-list">
@@ -235,11 +282,11 @@ export function SyncPage({ banks, folders, onBack }: Props) {
           <ul className="notice-list sync-notice">
             <li>
               <ShieldCheck size={15} />
-              WebRTC 点对点直连，题库不经过任何服务器
+              WebRTC 点对点直连，题库不经过服务器。
             </li>
             <li>
               <Radar size={15} />
-              广播只包含设备名称、端类型与连接信息，不包含题库内容
+              广播只含设备名称、端类型和连接信息，不含题库内容。
             </li>
           </ul>
         </section>
@@ -254,7 +301,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
             <span className="muted small">扫码或输入 IP</span>
           </div>
           <p className="muted small sync-direct-lead">
-            谁发起谁连接：扫码的一方发起；应用之间可互相扫，网页端扫应用端。也可以直接输入对方 IP。
+            扫码方发起连接：应用之间可互扫，也可输入对方 IP。
           </p>
 
           <div className={sync.localAddrs.length ? 'sync-local-ip' : 'sync-local-ip empty'}>
@@ -307,7 +354,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
             </button>
           </div>
           <p className="muted small sync-direct-foot">
-            用 IP 连接时，对方设备会弹出连接请求，点「允许」即可。
+            用 IP 连接时，对方点「允许」即可。
           </p>
         </section>
       )}
@@ -321,7 +368,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
             <span className="muted small">新版 Chrome</span>
           </div>
           <p className="muted small">
-            <strong>谁扫谁：网页扫应用端。</strong>扫手机 / 桌面端「设备同步」页上的二维码，扫到即连上；也可以输入应用端 IP，由对方点「允许」。网页端不能亮码给别人扫。
+            <strong>网页扫应用端。</strong>扫应用端「设备同步」页的二维码即可连接，或输入应用端 IP 让对方点「允许」；网页端不能显示二维码。
           </p>
           <button className="btn btn-primary sync-web-scan" onClick={openScan}>
             <ScanLine size={16} /> 扫码
@@ -343,7 +390,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
             </button>
           </div>
           <p className="muted small">
-            首次连接 Chrome 会询问「允许访问本地网络」，点允许即可。Safari / Firefox 暂不支持。
+            首次连接 Chrome 会询问「允许访问本地网络」，点允许即可；Safari / Firefox 暂不支持。
           </p>
         </section>
       )}
@@ -365,7 +412,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
             </span>
           </div>
           <p className="muted small">
-            双方都可以选择要导入的题库；配对会一直保持，随时可以断开。
+            双方都可选择要导入的题库，随时可断开。
           </p>
 
           {transferring ? (
@@ -391,7 +438,116 @@ export function SyncPage({ banks, folders, onBack }: Props) {
                 </div>
               </div>
               {sync.peerBanks.length === 0 ? (
-                <p className="muted small">对方还没有题库，可以先让对方导入后再同步。</p>
+                <p className="muted small">对方还没有题库，先让对方导入。</p>
+              ) : peerTree ? (
+                <ul className="sync-bank-list">
+                  {visibleFolders.map(({ node, hasChildren }) => {
+                    const selectedCount = node.bankIds.reduce(
+                      (count, id) => count + (selected.has(id) ? 1 : 0),
+                      0,
+                    )
+                    const all = selectedCount > 0 && selectedCount === node.bankIds.length
+                    const some = selectedCount > 0 && selectedCount < node.bankIds.length
+                    const collapsedHere = hasChildren && collapsed.has(node.id)
+                    const directBanks = sync.peerBanks.filter(
+                      (bank) => bank.folderId === node.id,
+                    )
+                    return (
+                      <Fragment key={`folder-${node.id}`}>
+                        <li>
+                          <div
+                            className="sync-bank-item"
+                            style={{ paddingLeft: 12 + node.depth * 16 }}
+                          >
+                            {hasChildren ? (
+                              <button
+                                type="button"
+                                className="link-btn"
+                                aria-label={collapsedHere ? '展开文件夹' : '收起文件夹'}
+                                aria-expanded={!collapsedHere}
+                                onClick={() => toggleCollapsed(node.id)}
+                              >
+                                {collapsedHere ? (
+                                  <ChevronRight size={15} />
+                                ) : (
+                                  <ChevronDown size={15} />
+                                )}
+                              </button>
+                            ) : (
+                              <span style={{ width: 15, flexShrink: 0 }} aria-hidden="true" />
+                            )}
+                            <label
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 10,
+                                flex: 1,
+                                minWidth: 0,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                ref={(el) => {
+                                  if (el) el.indeterminate = some
+                                }}
+                                checked={all}
+                                onChange={() => toggleFolder(node.bankIds)}
+                              />
+                              <span className="sync-bank-name">{node.name}</span>
+                              <span className="muted small">
+                                {node.bankCount} 个题库 · {node.questionCount} 题
+                              </span>
+                            </label>
+                          </div>
+                        </li>
+                        {!collapsedHere &&
+                          directBanks.map((bank) => (
+                            <li key={bank.id}>
+                              <label
+                                className="sync-bank-item"
+                                style={{ marginLeft: (node.depth + 1) * 16 }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={selected.has(bank.id)}
+                                  onChange={() => toggleBank(bank.id)}
+                                />
+                                <span className="sync-bank-name">{bank.name}</span>
+                                <span className="muted small">{bank.questionCount} 题</span>
+                              </label>
+                            </li>
+                          ))}
+                      </Fragment>
+                    )
+                  })}
+                  {peerTree.unclassified.length > 0 && (
+                    <Fragment>
+                      <li>
+                        <div
+                          className="muted small"
+                          style={{ padding: '6px 2px 0', fontWeight: 600 }}
+                        >
+                          根目录 · {peerTree.unclassified.length} 个题库 ·{' '}
+                          {peerTree.unclassified.reduce((sum, bank) => sum + bank.questionCount, 0)} 题
+                        </div>
+                      </li>
+                      {peerTree.unclassified.map((bank) => (
+                        <li key={bank.id}>
+                          <label className="sync-bank-item">
+                            <input
+                              type="checkbox"
+                              checked={selected.has(bank.id)}
+                              onChange={() => toggleBank(bank.id)}
+                            />
+                            <span className="sync-bank-name">{bank.name}</span>
+                            <span className="muted small">{bank.questionCount} 题</span>
+                          </label>
+                        </li>
+                      ))}
+                    </Fragment>
+                  )}
+                </ul>
               ) : (
                 <ul className="sync-bank-list">
                   {sync.peerBanks.map((bank) => (
@@ -419,27 +575,54 @@ export function SyncPage({ banks, folders, onBack }: Props) {
                 <div className="pref-row">
                   <div className="pref-text">
                     <strong>导入到文件夹</strong>
-                    <p className="muted small">选中的题库会放进这个文件夹；不选则保持原样（未分类）</p>
+                    <p className="muted small">
+                      默认保留对方的文件夹层级；也可全部放进本机指定文件夹。
+                    </p>
                   </div>
-                  <select
-                    className="sort-select"
-                    aria-label="导入到文件夹"
-                    value={importFolderId}
-                    onChange={(e) => setImportFolderId(e.target.value)}
-                  >
-                    <option value="">未分类</option>
-                    {folders.map((folder) => (
-                      <option key={folder.id} value={folder.id}>
-                        {folder.name}
-                      </option>
-                    ))}
-                  </select>
                 </div>
+                <div className="radio-row" role="radiogroup" aria-label="导入到文件夹方式">
+                  <label className="radio">
+                    <input
+                      type="radio"
+                      name="sync-import-folder-mode"
+                      checked={importMode === 'keep'}
+                      onChange={() => setImportMode('keep')}
+                    />
+                    保留对方的文件夹层级
+                  </label>
+                  <label className="radio">
+                    <input
+                      type="radio"
+                      name="sync-import-folder-mode"
+                      checked={importMode === 'target'}
+                      onChange={() => setImportMode('target')}
+                    />
+                    全部放进指定文件夹
+                  </label>
+                </div>
+                {importMode === 'target' && (
+                  <div className="pref-row">
+                    <div className="pref-text">
+                      <strong>目标文件夹</strong>
+                      <p className="muted small">
+                        选中的题库会全部放进该文件夹；选「根目录」则放到根目录。
+                      </p>
+                    </div>
+                    <FolderSelect
+                      className="sort-select"
+                      ariaLabel="导入到文件夹"
+                      folders={folders}
+                      value={importFolderId}
+                      onChange={setImportFolderId}
+                      emptyLabel="根目录"
+                    />
+                  </div>
+                )}
                 <div className="pref-row">
                   <div className="pref-text">
                     <strong>同时导入答题记录</strong>
                     <p className="muted small">
-                      对方的答题记录（当前进度、逐次作答与练习记录，可选）；不打开只同步题库
+                      包含答题进度、作答记录与练习记录；不打开只同步题库。
                     </p>
                   </div>
                   <button
@@ -503,9 +686,11 @@ export function SyncPage({ banks, folders, onBack }: Props) {
             <button className="btn btn-ghost btn-sm" onClick={sync.disconnect}>
               <Unplug size={15} /> 断开配对
             </button>
-            <button className="btn btn-ghost btn-sm" onClick={onBack}>
-              返回
-            </button>
+            {onBack && (
+              <button className="btn btn-ghost btn-sm" onClick={onBack}>
+                返回
+              </button>
+            )}
           </div>
         </section>
       )}
@@ -521,7 +706,7 @@ export function SyncPage({ banks, folders, onBack }: Props) {
         <div className="sync-qr-wrap">
           <QrCode text={sync.qrText} size={264} />
           <p className="muted small">
-            让另一台应用（或新版 Chrome 网页）用「扫码」扫它：二维码只包含本机 IP 与一次性配对令牌，扫到即配对。
+            用另一台应用（或新版 Chrome 网页）扫这个码，扫到即配对；二维码只含本机 IP 与一次性配对令牌。
           </p>
         </div>
       </Modal>

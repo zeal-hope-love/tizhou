@@ -8,6 +8,7 @@ import {
   isWebRTCSupported,
   SyncPeer,
   type PeerBankInfo,
+  type PeerFolderInfo,
 } from './sync'
 import {
   collectLanAddresses,
@@ -45,6 +46,7 @@ export interface SyncSessionState {
   peerName: string
   peerPlatform: string
   peerBanks: PeerBankInfo[]
+  peerFolders: PeerFolderInfo[]
   importing: boolean
   /** 正在传输题库（发送或接收） */
   transferring: boolean
@@ -106,6 +108,7 @@ const EMPTY_STATE: SyncSessionState = {
   peerName: '',
   peerPlatform: '',
   peerBanks: [],
+  peerFolders: [],
   importing: false,
   transferring: false,
   transferDir: '',
@@ -211,7 +214,8 @@ export class SyncSession {
   } = { banks: [], folders: [], progress: {}, history: [], records: [] }
   /** 本次局域网导入的目标文件夹与所选题库 id（导入完成后给新题库补 folderId） */
   private importBankIds: string[] = []
-  private importFolderId: string | null = null
+  /** undefined = 保留对方的文件夹层级；null = 全部放到根目录；string = 全部放进该文件夹 */
+  private importFolderId: string | null | undefined = undefined
   private handlers: SessionHandlers = { onApply: () => {}, toast: () => {}, onAutoDisabled: () => {} }
   private enabled = false
   private inst = randomInst()
@@ -300,7 +304,7 @@ export class SyncSession {
   importBanks(bankIds: string[], includeHistory = false, folderId?: string | null): void {
     if (!this.activePeer || this.state.importing) return
     this.importBankIds = bankIds.slice()
-    this.importFolderId = folderId ?? null
+    this.importFolderId = folderId
     this.patch({ importing: true, transfer: 0, imported: null })
     this.activePeer.requestBanks(bankIds, includeHistory)
   }
@@ -317,6 +321,7 @@ export class SyncSession {
       peerName: '',
       peerPlatform: '',
       peerBanks: [],
+      peerFolders: [],
       importing: false,
       transferring: false,
       transferDir: '',
@@ -640,6 +645,7 @@ export class SyncSession {
       peerName: '',
       peerPlatform: '',
       peerBanks: [],
+      peerFolders: [],
       importing: false,
       transferring: false,
       transferDir: '',
@@ -921,7 +927,7 @@ export class SyncSession {
           if (label) patch.peerPlatform = label
           this.patch(patch)
         },
-        onManifest: (list) => this.patch({ peerBanks: list }),
+        onManifest: (list, folders = []) => this.patch({ peerBanks: list, peerFolders: folders }),
         onTransfer: (done) => this.patch({ transfer: done }),
         onTransferStart: (dir) => this.patch({ transferring: true, transferDir: dir, transfer: 0 }),
         onTransferEnd: (dir) => {
@@ -930,19 +936,24 @@ export class SyncSession {
         },
         onMerged: (result, bankCount, questionCount) => {
           const importedIds = new Set(this.importBankIds)
-          const targetFolder = this.importFolderId
-          const mergedBanks = targetFolder
-            ? result.banks.map((bank) =>
-                importedIds.has(bank.id)
-                  ? { ...bank, folderId: targetFolder, updatedAt: Date.now() }
-                  : bank,
-              )
-            : result.banks
+          const folderOverride = this.importFolderId
+          let mergedBanks = result.banks
+          let mergedFolders = result.folders
+          if (folderOverride !== undefined) {
+            mergedBanks = result.banks.map((bank) =>
+              importedIds.has(bank.id)
+                ? { ...bank, folderId: folderOverride ?? undefined, updatedAt: Date.now() }
+                : bank,
+            )
+            // 平铺导入（根目录 / 指定文件夹）不保留对方层级：去掉本次 merge 新建的文件夹
+            const knownFolderIds = new Set(this.data.folders.map((folder) => folder.id))
+            mergedFolders = result.folders.filter((folder) => knownFolderIds.has(folder.id))
+          }
           this.importBankIds = []
-          this.importFolderId = null
+          this.importFolderId = undefined
           this.handlers.onApply({
             banks: mergedBanks,
-            folders: result.folders,
+            folders: mergedFolders,
             progress: result.progress,
             history: result.history,
             records: result.records,
@@ -1033,6 +1044,7 @@ export class SyncSession {
       peerName: '',
       peerPlatform: '',
       peerBanks: [],
+      peerFolders: [],
       importing: false,
       transferring: false,
       transferDir: '',

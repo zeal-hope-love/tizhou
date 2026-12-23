@@ -165,7 +165,7 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
           </div>
         </div>
         <p className="about-desc">
-          上传题库，自动识别题目与答案；题库整理可以交给你自己的 AI Agent，用答题、背题、模拟考试三种模式高效复习。
+          上传题库，自动识别题目与答案；支持答题、背题、模拟考试，题库整理可交给你的 AI Agent。
         </p>
         <div className="about-tags">
           <span>TRAE AI 全国大学生创造力大赛</span>
@@ -181,7 +181,7 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
               <RefreshCw size={18} /> 版本更新
             </h2>
             <p className="muted small">
-              从发布站点获取最新桌面版信息，不影响本机题库与练习记录。
+              检查最新桌面版本，不影响本机数据。
             </p>
           </div>
 
@@ -242,7 +242,7 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
 
           {phase === 'error' && (
             <p className="muted small">
-              检查的是发布站点的版本清单，网络受限时可稍后重试。
+              网络受限时请稍后重试。
             </p>
           )}
         </section>
@@ -254,11 +254,11 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
             <ShieldCheck size={18} /> 本机数据
           </h2>
           <p className="muted small">
-            题库、练习记录和 AI 设置默认只保存在本机，不经过云端服务器。
+            题库、练习记录和 AI 设置只保存在本机，不上传云端。
           </p>
         </div>
         <p className="muted small">
-          换设备时，在「设置 → 数据备份」导出备份包，再到新设备合并导入即可。
+          换设备：在「设置 → 数据备份」导出，再到新设备合并导入。
         </p>
       </section>
 
@@ -268,14 +268,14 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
             <Github size={18} /> 开源
           </h2>
           <p className="muted small">
-            题舟是开源软件，源码托管在 GitHub，点击下方卡片即可查看。
+            题舟是开源软件，源码托管在 GitHub。
           </p>
         </div>
         <div className="about-sources">
           <LinkCard
             icon={<Github size={22} aria-hidden="true" />}
             title={REPO_TEXT}
-            subtitle="GitHub 仓库 · zeal-hope-love/tizhou"
+            subtitle="GitHub 仓库"
             href={REPO_URL}
             onOpen={(event) => requestExternal(event, REPO_TEXT, REPO_URL)}
           />
@@ -305,7 +305,7 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
       </section>
 
       <p className="about-foot muted small">
-        题舟 v{APP_VERSION} · 本地优先 · 数据始终在你自己手里
+        题舟 v{APP_VERSION} · 本地优先
       </p>
 
       <Modal
@@ -324,7 +324,7 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
         }
       >
         <p>
-          即将在{platform === 'harmony' ? '系统浏览器' : '浏览器'}中打开以下外部页面，是否继续？
+          将在{platform === 'harmony' ? '系统浏览器' : '浏览器'}中打开以下页面。
         </p>
         <p>
           <strong>{pendingLink?.title}</strong>

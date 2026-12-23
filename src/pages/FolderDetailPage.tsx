@@ -1,116 +1,103 @@
-import { useState } from 'react'
-import { ArrowLeft, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Fragment, useState } from 'react'
+import { ArrowLeft, ChevronRight, FolderInput, House, Pencil, Trash2 } from 'lucide-react'
 import type { Bank, Folder } from '../types'
-import { accuracyOf } from '../lib/utils'
-import { BankActionSheet } from '../components/BankActionSheet'
-import { BankCard } from '../components/BankCard'
+import type { OrderMap } from '../lib/browseOrder'
+import { folderDescendantIds, folderPath } from '../lib/folders'
+import { DirectoryPanel, type DirectoryCallbacks } from '../components/DirectoryPanel'
+import { CreateMenu } from '../components/CreateMenu'
+import { FolderSelect } from '../components/FolderSelect'
 import { Modal } from '../components/Modal'
-import { useToast } from '../components/Toast'
 
-interface Props {
-  /** null 表示「未分类」 */
-  folder: Folder | null
+interface Props extends DirectoryCallbacks {
+  folder: Folder
   banks: Bank[]
   folders: Folder[]
+  orderMap: OrderMap
   onBack: () => void
-  onOpenBank: (id: string) => void
-  onNewBank: (name: string) => void
-  onRenameFolder: (name: string) => void
-  onDeleteFolder: () => void
-  onMoveBank: (bankId: string, folderId: string | null) => void
-  onRenameBank: (id: string, name: string) => void
-  onDeleteBank: (id: string) => void
+  /** 直接回到根目录（我的题库） */
+  onHome: () => void
+  onCreateBank: (name: string, folderId?: string) => void
+  onCreateFolder: (name: string, parentId?: string | null) => void
 }
 
-/**
- * 文件夹详情页（二级页面）：点首页的文件夹名称进入。
- * 原来挤在文件夹标题行右侧的三个操作（新建题库 / 重命名 / 删除）都收到这里。
- */
 export function FolderDetailPage({
   folder,
   banks,
   folders,
+  orderMap,
   onBack,
-  onOpenBank,
-  onNewBank,
-  onRenameFolder,
-  onDeleteFolder,
-  onMoveBank,
-  onRenameBank,
-  onDeleteBank,
+  onHome,
+  onCreateBank,
+  onCreateFolder,
+  ...callbacks
 }: Props) {
-  const toast = useToast()
   const [newBankOpen, setNewBankOpen] = useState(false)
   const [bankName, setBankName] = useState('')
+  const [newSubfolderOpen, setNewSubfolderOpen] = useState(false)
+  const [subfolderName, setSubfolderName] = useState('')
   const [renameOpen, setRenameOpen] = useState(false)
-  const [renameValue, setRenameValue] = useState(folder?.name ?? '')
-  const [deleteFolderOpen, setDeleteFolderOpen] = useState(false)
-  const [actionBank, setActionBank] = useState<Bank | null>(null)
-  const [renameBank, setRenameBank] = useState<Bank | null>(null)
-  const [renameBankName, setRenameBankName] = useState('')
-  const [deleteBank, setDeleteBank] = useState<Bank | null>(null)
+  const [renameValue, setRenameValue] = useState(folder.name)
+  const [moveOpen, setMoveOpen] = useState(false)
+  const [moveTarget, setMoveTarget] = useState(folder.parentId ?? '')
+  const [deleteOpen, setDeleteOpen] = useState(false)
 
-  const title = folder?.name ?? '未分类'
-  const allQuestions = banks.flatMap((b) => b.questions)
-  const totalQuestions = allQuestions.length
-  const seenQuestions = allQuestions.filter((q) => q.seenCount > 0).length
-  const wrongQuestions = allQuestions.filter((q) => q.wrong).length
-  const aiQuestions = allQuestions.filter((q) => q.aiGenerated).length
-
-  const openNewBank = () => {
-    setBankName('')
-    setNewBankOpen(true)
-  }
+  const crumbs = folderPath(folders, folder.id)
+  const childFolderCount = folders.filter((item) => item.parentId === folder.id).length
+  const directBankCount = banks.filter((bank) => bank.folderId === folder.id).length
 
   const handleCreateBank = () => {
     if (!bankName.trim()) return
-    onNewBank(bankName.trim())
+    onCreateBank(bankName.trim(), folder.id)
     setNewBankOpen(false)
     setBankName('')
   }
 
-  const exportBankJson = (bank: Bank) => {
-    const blob = new Blob([JSON.stringify(bank, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${bank.name}.json`
-    a.click()
-    URL.revokeObjectURL(url)
-    toast(`已导出「${bank.name}」`, 'ok')
-  }
-
-  const moveBankFromSheet = (bank: Bank, folderId: string | null) => {
-    onMoveBank(bank.id, folderId)
-    const name = folderId ? folders.find((f) => f.id === folderId)?.name : null
-    toast(name ? `已移动到「${name}」` : '已移到未分类', 'ok')
-    setActionBank(null)
-  }
-
-  const handleRenameBank = () => {
-    if (!renameBank || !renameBankName.trim()) return
-    onRenameBank(renameBank.id, renameBankName.trim())
-    setRenameBank(null)
+  const handleCreateSubfolder = () => {
+    if (!subfolderName.trim()) return
+    onCreateFolder(subfolderName.trim(), folder.id)
+    setNewSubfolderOpen(false)
+    setSubfolderName('')
   }
 
   return (
     <div className="page folder-detail-page">
-      <div className="page-head bank-detail-head">
-        <button type="button" className="btn btn-ghost" onClick={onBack}>
-          <ArrowLeft size={16} /> 全部题库
-        </button>
-        <h1 className="bank-detail-title">{title}</h1>
-        <div className="head-actions">
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={openNewBank}
-            aria-label="新建题库"
-            title="新建题库"
-          >
-            <Plus size={17} />
-          </button>
-          {folder && (
+      <div className="dir-header">
+        <div className="dir-header-line">
+          <div className="dir-nav">
+            <button
+              type="button"
+              className="icon-btn dir-back"
+              onClick={onBack}
+              aria-label="返回上一级目录"
+              title="返回上一级目录"
+            >
+              <ArrowLeft size={18} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn dir-home"
+              onClick={onHome}
+              aria-label="返回我的题库（根目录）"
+              title="返回我的题库（根目录）"
+            >
+              <House size={18} />
+            </button>
+          </div>
+          <h1 className="dir-title">{folder.name}</h1>
+          <span className="dir-summary muted small">
+            {childFolderCount} 个文件夹 · {directBankCount} 个题库
+          </span>
+          <div className="dir-header-actions">
+            <CreateMenu
+              onNewBank={() => {
+                setBankName('')
+                setNewBankOpen(true)
+              }}
+              onNewFolder={() => {
+                setSubfolderName('')
+                setNewSubfolderOpen(true)
+              }}
+            />
             <button
               type="button"
               className="icon-btn"
@@ -123,89 +110,79 @@ export function FolderDetailPage({
             >
               <Pencil size={17} />
             </button>
-          )}
-          {folder && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                setMoveTarget(folder.parentId ?? '')
+                setMoveOpen(true)
+              }}
+              aria-label="移动文件夹"
+              title="移动文件夹"
+            >
+              <FolderInput size={17} />
+            </button>
             <button
               type="button"
               className="icon-btn danger"
-              onClick={() => setDeleteFolderOpen(true)}
+              onClick={() => setDeleteOpen(true)}
               aria-label="删除文件夹"
               title="删除文件夹"
             >
               <Trash2 size={17} />
             </button>
-          )}
-        </div>
-      </div>
-
-      <section className="card bank-overview folder-overview">
-        <div className="bank-overview-main">
-          <div className="bank-overview-text">
-            <span className="bank-overview-kicker">文件夹概览</span>
-            <strong className="bank-overview-count">
-              {banks.length}
-              <em> 个题库</em>
-            </strong>
-            <p className="muted small">
-              共 {totalQuestions} 道题 · 已练 {seenQuestions} 题 · 错题 {wrongQuestions} 道
-              {aiQuestions > 0 ? ` · AI 整理 ${aiQuestions} 道` : ''}
-            </p>
-          </div>
-          <div className="bank-overview-metrics">
-            <div className="bank-metric">
-              <strong>{accuracyOf(allQuestions)}%</strong>
-              <span>正确率</span>
-            </div>
-            <div className="bank-metric">
-              <strong className="text-err">{wrongQuestions}</strong>
-              <span>错题</span>
-            </div>
-            <div className="bank-metric">
-              <strong>{totalQuestions}</strong>
-              <span>题目</span>
-            </div>
           </div>
         </div>
-      </section>
 
-      <div className="section-title-row">
-        <h2>题库</h2>
-        <span className="muted small">共 {banks.length} 个题库 · 点击进入题库详情</span>
+        <nav className="folder-breadcrumb dir-breadcrumb" aria-label="文件夹路径">
+          <div className="folder-crumbs">
+            <button type="button" className="folder-crumb" onClick={onHome}>
+              我的题库
+            </button>
+            {crumbs.map((crumb, index) => {
+              const isCurrent = index === crumbs.length - 1
+              return (
+                <Fragment key={crumb.id}>
+                  <ChevronRight size={13} className="folder-crumb-sep" aria-hidden="true" />
+                  {isCurrent ? (
+                    <span className="folder-crumb current" aria-current="page">
+                      {crumb.name}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="folder-crumb"
+                      onClick={() => callbacks.onOpenFolder(crumb.id)}
+                    >
+                      {crumb.name}
+                    </button>
+                  )}
+                </Fragment>
+              )
+            })}
+          </div>
+        </nav>
       </div>
 
-      {banks.length ? (
-        <div className="bank-grid folder-banks">
-          {banks.map((bank) => (
-            <BankCard
-              key={bank.id}
-              bank={bank}
-              folders={folders}
-              onOpen={() => onOpenBank(bank.id)}
-              onMove={(folderId) => onMoveBank(bank.id, folderId)}
-              onActions={() => setActionBank(bank)}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="card record-empty folder-detail-empty">
-          <p className="muted">这个文件夹还没有题库。</p>
-          <button type="button" className="btn btn-primary btn-sm" onClick={openNewBank}>
-            <Plus size={15} /> 新建题库
-          </button>
-        </div>
-      )}
+      <DirectoryPanel
+        folderId={folder.id}
+        banks={banks}
+        folders={folders}
+        orderMap={orderMap}
+        emptyText="这个文件夹还是空的，点右上角 ＋ 新建"
+        {...callbacks}
+      />
 
       <Modal
         open={newBankOpen}
-        title="新建空题库"
+        title="新建题库"
         onClose={() => setNewBankOpen(false)}
         footer={
           <>
-            <button type="button" className="btn btn-ghost" onClick={() => setNewBankOpen(false)}>
+            <button className="btn btn-ghost" onClick={() => setNewBankOpen(false)}>
               取消
             </button>
             <button
-              type="button"
               className="btn btn-primary"
               onClick={handleCreateBank}
               disabled={!bankName.trim()}
@@ -221,132 +198,70 @@ export function FolderDetailPage({
             <input
               autoFocus
               value={bankName}
-              onChange={(e) => setBankName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleCreateBank()
+              onChange={(event) => setBankName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') handleCreateBank()
               }}
               placeholder="例如：线性代数期末复习"
             />
           </label>
-          <p className="muted small">将保存到「{title}」</p>
+          <p className="muted small">将保存到「{folder.name}」</p>
         </div>
       </Modal>
 
-      {folder && (
-        <Modal
-          open={renameOpen}
-          title="重命名文件夹"
-          onClose={() => setRenameOpen(false)}
-          footer={
-            <>
-              <button type="button" className="btn btn-ghost" onClick={() => setRenameOpen(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!renameValue.trim()}
-                onClick={() => {
-                  if (!renameValue.trim()) return
-                  onRenameFolder(renameValue.trim())
-                  setRenameOpen(false)
-                }}
-              >
-                保存
-              </button>
-            </>
-          }
-        >
+      <Modal
+        open={newSubfolderOpen}
+        title="新建文件夹"
+        onClose={() => setNewSubfolderOpen(false)}
+        footer={
+          <>
+            <button className="btn btn-ghost" onClick={() => setNewSubfolderOpen(false)}>
+              取消
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={handleCreateSubfolder}
+              disabled={!subfolderName.trim()}
+            >
+              创建
+            </button>
+          </>
+        }
+      >
+        <div className="modal-form">
           <label className="field">
             <span>文件夹名称</span>
             <input
               autoFocus
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && renameValue.trim()) {
-                  onRenameFolder(renameValue.trim())
-                  setRenameOpen(false)
-                }
+              value={subfolderName}
+              onChange={(event) => setSubfolderName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') handleCreateSubfolder()
               }}
+              placeholder="例如：高等数学"
             />
           </label>
-        </Modal>
-      )}
-
-      {folder && (
-        <Modal
-          open={deleteFolderOpen}
-          title="删除文件夹"
-          onClose={() => setDeleteFolderOpen(false)}
-          footer={
-            <>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => setDeleteFolderOpen(false)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => {
-                  setDeleteFolderOpen(false)
-                  onDeleteFolder()
-                }}
-              >
-                删除文件夹
-              </button>
-            </>
-          }
-        >
-          <p>
-            确定删除「{folder.name}」吗？文件夹内的 {banks.length}{' '}
-            个题库会移到「未分类」，题目和练习记录不会删除。
-          </p>
-        </Modal>
-      )}
-
-      <BankActionSheet
-        bank={actionBank}
-        folders={folders}
-        onClose={() => setActionBank(null)}
-        onRename={() => {
-          if (!actionBank) return
-          setRenameBank(actionBank)
-          setRenameBankName(actionBank.name)
-          setActionBank(null)
-        }}
-        onMove={(folderId) => {
-          if (actionBank) moveBankFromSheet(actionBank, folderId)
-        }}
-        onExport={() => {
-          if (!actionBank) return
-          exportBankJson(actionBank)
-          setActionBank(null)
-        }}
-        onDelete={() => {
-          if (!actionBank) return
-          setDeleteBank(actionBank)
-          setActionBank(null)
-        }}
-      />
+          <p className="muted small">将创建在「{folder.name}」下</p>
+        </div>
+      </Modal>
 
       <Modal
-        open={renameBank !== null}
-        title="重命名题库"
-        onClose={() => setRenameBank(null)}
+        open={renameOpen}
+        title="重命名文件夹"
+        onClose={() => setRenameOpen(false)}
         footer={
           <>
-            <button type="button" className="btn btn-ghost" onClick={() => setRenameBank(null)}>
+            <button className="btn btn-ghost" onClick={() => setRenameOpen(false)}>
               取消
             </button>
             <button
-              type="button"
               className="btn btn-primary"
-              disabled={!renameBankName.trim()}
-              onClick={handleRenameBank}
+              disabled={!renameValue.trim()}
+              onClick={() => {
+                if (!renameValue.trim()) return
+                callbacks.onRenameFolder(folder.id, renameValue.trim())
+                setRenameOpen(false)
+              }}
             >
               保存
             </button>
@@ -354,46 +269,84 @@ export function FolderDetailPage({
         }
       >
         <label className="field">
-          <span>题库名称</span>
+          <span>文件夹名称</span>
           <input
             autoFocus
-            value={renameBankName}
-            onChange={(e) => setRenameBankName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleRenameBank()
+            value={renameValue}
+            onChange={(event) => setRenameValue(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && renameValue.trim()) {
+                callbacks.onRenameFolder(folder.id, renameValue.trim())
+                setRenameOpen(false)
+              }
             }}
           />
         </label>
       </Modal>
 
       <Modal
-        open={deleteBank !== null}
-        title="删除题库"
-        onClose={() => setDeleteBank(null)}
+        open={moveOpen}
+        title="移动文件夹"
+        onClose={() => setMoveOpen(false)}
         footer={
           <>
-            <button type="button" className="btn btn-ghost" onClick={() => setDeleteBank(null)}>
+            <button className="btn btn-ghost" onClick={() => setMoveOpen(false)}>
               取消
             </button>
             <button
-              type="button"
-              className="btn btn-danger"
+              className="btn btn-primary"
+              disabled={moveTarget === (folder.parentId ?? '')}
               onClick={() => {
-                if (!deleteBank) return
-                onDeleteBank(deleteBank.id)
-                setDeleteBank(null)
+                callbacks.onMoveFolder(folder.id, moveTarget || null)
+                setMoveOpen(false)
               }}
             >
-              删除题库
+              移动
+            </button>
+          </>
+        }
+      >
+        <label className="field">
+          <span>目标上级文件夹</span>
+          <FolderSelect
+            folders={folders}
+            value={moveTarget}
+            onChange={setMoveTarget}
+            emptyLabel="根目录"
+            ariaLabel="目标上级文件夹"
+            excludeIds={folderDescendantIds(folders, folder.id)}
+          />
+        </label>
+      </Modal>
+
+      <Modal
+        open={deleteOpen}
+        title="删除文件夹"
+        onClose={() => setDeleteOpen(false)}
+        footer={
+          <>
+            <button className="btn btn-ghost" onClick={() => setDeleteOpen(false)}>
+              取消
+            </button>
+            <button
+              className="btn btn-danger"
+              onClick={() => {
+                setDeleteOpen(false)
+                callbacks.onDeleteFolder(folder.id)
+              }}
+            >
+              删除文件夹
             </button>
           </>
         }
       >
         <p>
-          确定删除「{deleteBank?.name}」吗？题库中的 {deleteBank?.questions.length ?? 0}{' '}
-          道题和练习记录都会被清空，且无法恢复。
+          确定删除「{folder.name}」吗？文件夹内的 {directBankCount} 个题库会移到根目录
+          {childFolderCount > 0 ? `，${childFolderCount} 个子文件夹会移到上一级` : ''}。
+          题目和练习记录不会删除。
         </p>
       </Modal>
     </div>
   )
 }
+

@@ -1,6 +1,15 @@
-import type { AnswerRecord, Bank, PracticeProgress, QOption, QType, Question } from '../types'
+import type {
+  AnswerRecord,
+  Bank,
+  PracticeProgress,
+  PracticeRecord,
+  QOption,
+  QType,
+  Question,
+} from '../types'
 import { normalizeText, sanitizeAnswer, uid } from './utils'
 import { inferType } from './parse/text'
+import { recordCounts } from './records'
 
 export const AGENT_IMPORT_VERSION = 1
 
@@ -24,6 +33,8 @@ export interface AgentImportQuestion {
 export interface ParsedAgentBank {
   id?: string
   name?: string
+  /** 导入后把题库放进这个文件夹路径（从顶级到当前，逐段） */
+  folderPath?: string[]
   questions: AgentImportQuestion[]
 }
 
@@ -100,6 +111,25 @@ function readAnswer(raw: Record<string, unknown>): string {
   const value = raw.answer ?? raw.correctAnswer ?? raw.correct ?? ''
   if (Array.isArray(value)) return value.map((v) => String(v)).join('')
   return typeof value === 'string' ? value.trim() : ''
+}
+
+const MAX_FOLDER_SEGMENTS = 20
+const MAX_FOLDER_SEGMENT_LENGTH = 120
+
+/**
+ * 读取 banks[].folderPath：字符串按 / 或 \ 切成段，字符串数组逐项取；
+ * 每段 trim、丢空；没有或全空 → undefined。
+ */
+function readFolderPath(raw: unknown): string[] | undefined {
+  const parts = typeof raw === 'string' ? raw.split(/[\\/]+/) : Array.isArray(raw) ? raw : []
+  const segments: string[] = []
+  for (const part of parts) {
+    if (typeof part !== 'string') continue
+    const name = part.trim().slice(0, MAX_FOLDER_SEGMENT_LENGTH)
+    if (name) segments.push(name)
+    if (segments.length >= MAX_FOLDER_SEGMENTS) break
+  }
+  return segments.length ? segments : undefined
 }
 
 function normalizeMode(raw: unknown): AgentImportMode {
@@ -183,6 +213,7 @@ export function parseAgentImport(input: unknown): ParsedAgentImport {
       banks.push({
         id: readText(bank.id) || undefined,
         name: readText(bank.name, bank.bankName, bank.title) || undefined,
+        folderPath: readFolderPath(bank.folderPath),
         questions,
       })
     })
@@ -202,6 +233,7 @@ export function parseAgentImport(input: unknown): ParsedAgentImport {
       banks.push({
         id: bankId || undefined,
         name: bankName || undefined,
+        folderPath: readFolderPath(obj?.folderPath) ?? readFolderPath(targetObj?.folderPath),
         questions,
       })
     }
@@ -484,6 +516,7 @@ export function agentProgressView(bank: Bank, progress: PracticeProgress) {
     answers: progress.answers ?? {},
     answeredCount: Object.values(progress.answers ?? {}).filter((value) => value.trim()).length,
     remainingSeconds: progress.remainingSeconds ?? null,
+    parentRecordId: progress.parentRecordId ?? null,
     updatedAt: progress.updatedAt,
   }
 }
@@ -536,5 +569,80 @@ export function agentHistoryView(record: AnswerRecord, bank?: Bank) {
     correct: record.correct,
     userAnswer: record.userAnswer,
     createdAt: record.createdAt,
+  }
+}
+
+/** 一轮练习记录的摘要（Agent 列表用）：含错题再练的分支来源与子记录数 */
+export function agentPracticeRecordSummary(
+  record: PracticeRecord,
+  bank?: Bank,
+  allRecords: PracticeRecord[] = [],
+) {
+  const counts = recordCounts(record)
+  const parent = record.parentRecordId
+    ? (allRecords.find((item) => item.id === record.parentRecordId) ?? null)
+    : null
+  return {
+    id: record.id,
+    bankId: record.bankId,
+    bankName: bank?.name ?? '',
+    mode: record.mode,
+    startedAt: record.startedAt,
+    finishedAt: record.finishedAt,
+    duration: record.duration,
+    total: counts.total,
+    correct: counts.correct,
+    wrong: counts.wrong,
+    viewed: counts.viewed,
+    skipped: counts.skipped,
+    accuracy: counts.accuracy,
+    score: counts.score,
+    config: record.config,
+    parentRecordId: record.parentRecordId ?? null,
+    parent: parent
+      ? { id: parent.id, mode: parent.mode, finishedAt: parent.finishedAt }
+      : null,
+    childCount: allRecords.filter((item) => item.parentRecordId === record.id).length,
+  }
+}
+
+/** 一轮练习记录的详情（Agent 用）：带逐题结果与题目快照 */
+export function agentPracticeRecordDetail(
+  record: PracticeRecord,
+  bank?: Bank,
+  allRecords: PracticeRecord[] = [],
+) {
+  const questions = new Map((bank?.questions ?? []).map((q) => [q.id, q]))
+  const summary = agentPracticeRecordSummary(record, bank, allRecords)
+  const children = allRecords
+    .filter((item) => item.parentRecordId === record.id)
+    .sort((a, b) => b.finishedAt - a.finishedAt)
+    .map((item) => {
+      const counts = recordCounts(item)
+      return {
+        id: item.id,
+        mode: item.mode,
+        finishedAt: item.finishedAt,
+        duration: item.duration,
+        total: counts.total,
+        correct: counts.correct,
+        wrong: counts.wrong,
+        accuracy: counts.accuracy,
+      }
+    })
+  return {
+    ...summary,
+    children,
+    items: record.items.map((item) => {
+      const question = questions.get(item.questionId) ?? null
+      return {
+        number: item.number,
+        questionId: item.questionId,
+        status: item.status,
+        userAnswer: item.userAnswer,
+        questionStem: question?.stem ?? null,
+        question: question ? agentQuestionView(question) : null,
+      }
+    }),
   }
 }

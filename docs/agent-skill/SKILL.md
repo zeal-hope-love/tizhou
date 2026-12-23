@@ -5,7 +5,8 @@
 1. 把图片、扫描 PDF、Word、Excel 里的题目整理成题舟 JSON；
 2. 检查已有题库的答案，补解析、补记忆技巧；
 3. 把整理结果直接写入本机的题舟应用（桌面版），或导出 JSON 交给用户拖入导入页；
-4. 读取用户当前正在做的题、答题记录和答题统计。
+4. 读取用户当前正在做的题、答题记录和答题统计；
+5. 查看每轮练习记录与「错题再练」分支，并把某一轮的错题另起一条错题再练记录。
 
 数据始终在本机：题舟不提供云端服务，Agent 只通过 `127.0.0.1` 访问用户自己的应用。
 
@@ -15,7 +16,7 @@
 
 ### 桌面版（Windows）
 
-用户需要在题舟「设置 → Agent 接口」中：
+用户需要在题舟「互联」页的「Agent 接口」中：
 
 1. 打开「启用本地接口」；
 2. 复制接口地址（形如 `http://127.0.0.1:17870/api/agent`）和 Token。
@@ -23,7 +24,7 @@
 ### 鸿蒙版
 
 1. 手机和运行 Agent 的电脑连同一个 Wi-Fi；
-2. 打开题舟鸿蒙版 → 设置 → Agent 接口，打开「启用局域网接口」；
+2. 打开题舟鸿蒙版 → 互联 → Agent 接口，打开「启用局域网接口」；
 3. 复制显示的局域网地址（形如 `http://192.168.1.23:17871/api/agent`）和 Token；
 4. 手机保持题舟在前台，Agent 就能从电脑访问这个地址。
 
@@ -36,6 +37,8 @@ Authorization: Bearer <TOKEN>
 Content-Type: application/json
 ```
 
+可选请求头 `X-Tizhou-Agent: <你的名字>`，题舟「互联 → Agent 接口 → Agent 活动」会显示是哪个 Agent 在操作。
+
 如果用户只有网页版，跳过 HTTP，直接走第四节的「JSON 文件交付」。
 
 ### 接口一览
@@ -46,19 +49,24 @@ Content-Type: application/json
 | GET | `/help` | 获取本说明（Markdown，列出全部接口和用法） |
 | GET | `/banks` | 题库列表：id、名称、题量、学习概况 |
 | GET | `/banks/:id/questions?limit=500&offset=0` | 读取题目（含 id、指纹、答案、解析、记忆技巧、答题统计） |
-| GET | `/folders` | 文件夹（分类）列表：id、名称、题库数 |
-| POST | `/folders` | 新建文件夹：`{ "name": "分类名" }` |
+| GET | `/folders` | 文件夹（分类）列表：id、名称、parentId、path 完整路径、题库数 |
+| POST | `/folders` | 新建文件夹：`{ "name": "分类名" }`，可选 `parentId` 在指定文件夹下新建子文件夹 |
 | PATCH | `/folders/:id` | 重命名文件夹：`{ "name": "新名字" }` |
-| DELETE | `/folders/:id` | 删除文件夹（里面的题库回到未分类） |
+| DELETE | `/folders/:id` | 删除文件夹（里面的题库回到根目录） |
+| POST | `/folders/:id/move` | 移动文件夹：`{ "parentId": "父文件夹 id" }`，`null` 或 `""` 移到顶级 |
 | POST | `/banks/:id/folder` | 把题库放进文件夹：`{ "folderId": "文件夹 id" }`，传 `null` 移出 |
 | GET | `/current` | 用户此刻正在做的题：当前题目、模式、进度位置与本次队列 |
 | GET | `/records?limit=200&offset=0&bankId=&questionId=&wrong=1` | 答题记录：各题库当前进度 + 逐次作答（最新在前） |
+| GET | `/practice-records?limit=200&offset=0&bankId=&mode=` | 每轮练习记录（答题 / 背题 / 考试）：正确率、用时、错题数、错题再练分支 |
+| GET | `/practice-records/:id` | 单条练习记录详情：逐题结果与分支关系 |
+| POST | `/practice-records/:id/wrong-replay` | 把这一轮的错题另起一条「错题再练」分支记录 |
+| DELETE | `/practice-records/:id` | 删除一条练习记录 |
 | DELETE | `/banks/:id` | 删除题库（清理测试数据时使用，不可恢复） |
 | POST | `/import` | 写入题库，支持 append / replace / update |
 
 所有响应均为 `{ "ok": true, ... }`；失败为 `{ "ok": false, "error": "..." }`，并按原因返回 400 / 401 / 404 / 405。
 
-分类（文件夹）：`GET /folders` 列出全部文件夹；`POST /folders` 用 `{ "name": "..." }` 新建，返回的 `folder.id` 就是 `folderId`；再 `POST /banks/:id/folder` 把题库放进去（`GET /banks` 的每个题库已带 `folderId`）。
+分类（文件夹）：文件夹可嵌套。`GET /folders` 列出全部文件夹，每项含 `parentId` 和 `path` 完整路径（从顶级到当前，如「专业课 / 高等数学」）；`POST /folders` 用 `{ "name": "..." }` 新建，可带可选 `parentId` 在指定文件夹下新建子文件夹，返回的 `folder.id` 就是 `folderId`；`POST /folders/:id/move` 把文件夹移到另一个父文件夹下（`parentId` 传 `null` 或 `""` 移到顶级，不能移到自身或子文件夹下）；再 `POST /banks/:id/folder` 把题库放进去（`GET /banks` 的每个题库已带 `folderId`）。
 
 连上后不知道有什么功能、某个接口怎么用时，直接 `GET /help`，它会返回这份说明。
 
@@ -73,6 +81,16 @@ Content-Type: application/json
   - `studySeconds` 是累计刷题时长（秒）。
 - 答题记录从本版本开始在本地记录，每次提交答案存一条（模拟考试交卷时每个题各一条）。旧的 `GET /progress`、`GET /history` 仍兼容，新接入统一用 `GET /records`。
 - 这些都是只读数据：不要尝试写回答题记录或答题统计。
+
+### 练习记录（每轮）与错题再练
+
+- `GET /practice-records` 返回 `{ "ok": true, "total": N, "offset": 0, "limit": 200, "records": [...] }`，按完成时间倒序；可用 `bankId`、`mode`（`answer` / `recite` / `exam`）筛选。
+- 每条记录字段：`id`、`bankId`、`bankName`、`mode`、`startedAt`、`finishedAt`、`duration`（秒）、`total`、`correct`、`wrong`、`viewed`、`skipped`、`accuracy`（0–100）、`score`（考试得分 0–100）、`config`、`parentRecordId`（错题再练分支的来源记录 id，普通记录为 `null`）、`parent`（来源记录的 `id` / `mode` / `finishedAt`，无则 `null`）、`childCount`（由本轮错题再练产生的子记录数）。
+- `GET /practice-records/:id` 额外返回 `items`（逐题：`number`、`questionId`、`status`（`correct` / `wrong` / `viewed` / `skipped`）、`userAnswer`、`questionStem`、`question`）和 `children`（子记录摘要列表）。
+- `POST /practice-records/:id/wrong-replay`：取这条记录里的错题（`status` 为 `wrong` 且题目仍在题库里），新建一条与普通记录平行的一轮练习记录，`parentRecordId` 指向原记录，`mode` 为 `answer`，题目就是这些错题（尚未作答）。返回 `{ created: true, recordId, parentRecordId, count, record }`；原记录没有错题时返回 400。
+- `DELETE /practice-records/:id` 删除一条练习记录。
+- 错题再练记录和普通记录一样出现在「练习记录」列表里，带「错题再练 · 来自 …」标记；它的 `parentRecordId` 就是原记录。
+
 ---
 
 ## 二、JSON 格式（唯一契约）
@@ -88,6 +106,7 @@ Content-Type: application/json
     {
       "id": "可选，回写已有题库时使用",
       "name": "计算机网络期末",
+      "folderPath": "专业课/高等数学",
       "questions": [
         {
           "id": "可选，回写已有题目时优先使用",
@@ -112,11 +131,12 @@ Content-Type: application/json
 
 - 一份文件可以放多个题库，`banks` 是数组；题库名写在 `banks[].name`。
 - `mode` 写在最外层，对整个文件生效。
-- 兼容简写：`{ "target": { "bank": "名称", "bankId": "id", "mode": "append" }, "questions": [...] }`，等价于单个题库。
+- 兼容简写：`{ "target": { "bank": "名称", "bankId": "id", "mode": "append" }, "questions": [...] }`，等价于单个题库（`folderPath` 也可写在最外层）。
 
 ### 字段规则
 
 - `banks[].name`：题库名称；`update` 模式下可以用 `banks[].id` 代替。
+- `banks[].folderPath`：可选。导入后把这个题库放进该文件夹路径：字符串用 `/` 分隔（如 `"专业课/高等数学"`），也可以传字符串数组（如 `["专业课","高等数学"]`）；不存在的文件夹会自动创建。导入页「导入到文件夹」选了文件夹时会覆盖它（以页面选择为准）。
 - `type`：`single` 单选、`multiple` 多选、`judge` 判断、`fill` 填空、`short` 简答。**必须给**，不要依赖题舟猜。
 - `options`：仅选择题需要；`key` 用大写 A–H，按顺序排列。字符串数组也兼容（`"A. 选项内容"`）。
 - `answer`：
@@ -170,6 +190,7 @@ Content-Type: application/json
 1. `GET /banks` 看哪些题库有 `wrongCount`，再 `GET /banks/:id/questions` 找 `wrong: true` 的题；
 2. `GET /records?wrong=1&limit=500` 看错题的作答时间、次数与当时写的 `userAnswer`，结合 `seenCount` / `correctCount` 找出反复错的题；
 3. 给出错因、易错点和记忆技巧；需要时用 `update` 把新的 `explanation` / `tip` 回写。
+4. 想把某一轮的错题单独再练一遍：`GET /practice-records` 找到那一轮，`POST /practice-records/:id/wrong-replay` 生成一条「错题再练」分支记录。
 
 ---
 
@@ -187,5 +208,5 @@ Content-Type: application/json
 
 - Token 等同于题库写权限：不要写入日志、不要提交到仓库、不要展示在公开对话里；
 - 不要访问用户提供的地址之外的题舟地址；
-- 接口只暴露题库内容与答题记录（当前题、进度、逐次作答、答题统计），设置等其他数据仍不可读取；
+- 接口只暴露题库内容与答题记录（当前题、进度、逐次作答、答题统计、每轮练习记录），设置等其他数据仍不可读取；
 - 用户没有明确要求时，不要用 `replace`，也不要删除题目。

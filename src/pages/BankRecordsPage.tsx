@@ -1,9 +1,11 @@
-import { ArrowLeft, ChevronRight, Eye, PenLine, Timer } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Eye, GitBranch, PenLine, Timer } from 'lucide-react'
 import type { Bank, PracticeRecord, RecordFilter } from '../types'
 import { formatShortDateTime } from '../lib/utils'
 import { formatClockDuration } from '../lib/study'
 import {
   RECORD_MODE_LABEL,
+  isWrongReplay,
+  recordBranchText,
   recordConfigText,
   recordCounts,
   recordShortSummary,
@@ -21,6 +23,7 @@ export function BankRecordsPage({ bank, records, onOpenRecord, onBack }: Props) 
     .filter((record) => record.bankId === bank.id)
     .slice()
     .sort((a, b) => b.finishedAt - a.finishedAt)
+  const recordById = new Map(records.map((record) => [record.id, record]))
 
   return (
     <div className="page">
@@ -48,6 +51,9 @@ export function BankRecordsPage({ bank, records, onOpenRecord, onBack }: Props) 
           {bankRecords.map((record) => {
             const counts = recordCounts(record)
             const wrongCount = record.mode === 'recite' ? 0 : counts.wrong
+            const parentRecord = record.parentRecordId
+              ? recordById.get(record.parentRecordId) ?? null
+              : null
             return (
               <div
                 key={record.id}
@@ -73,7 +79,15 @@ export function BankRecordsPage({ bank, records, onOpenRecord, onBack }: Props) 
                   {RECORD_MODE_LABEL[record.mode]}
                 </span>
                 <span className="record-row-main">
-                  <span className="record-row-title">{recordShortSummary(record)}</span>
+                  <span className="record-row-title-row">
+                    <span className="record-row-title">{recordShortSummary(record)}</span>
+                    {isWrongReplay(record) && (
+                      <span className="record-branch-tag" title="由「错题再练」分支产生">
+                        <GitBranch size={11} aria-hidden="true" />
+                        {recordBranchText(record, parentRecord)}
+                      </span>
+                    )}
+                  </span>
                   <span className="record-row-sub muted small">
                     {formatShortDateTime(record.finishedAt)} · 用时{' '}
                     {formatClockDuration(record.duration)} · {recordConfigText(record)}

@@ -9,6 +9,7 @@ import type {
 } from './types'
 import { createDemoBank } from './data/demo'
 import { normalizePracticeRecord } from './lib/records'
+import { sanitizeFolders } from './lib/folders'
 
 const BANKS_KEY = 'tizhou.banks.v1'
 const SETTINGS_KEY = 'tizhou.settings.v1'
@@ -139,13 +140,16 @@ export function loadFolders(): Folder[] {
     if (!raw) return []
     const parsed = JSON.parse(raw) as Folder[]
     if (!Array.isArray(parsed)) return []
-    return parsed
-      .filter((f) => f && typeof f.id === 'string' && typeof f.name === 'string')
-      .map((f) => ({
-        id: f.id,
-        name: f.name,
-        createdAt: f.createdAt ?? Date.now(),
-      }))
+    return sanitizeFolders(
+      parsed
+        .filter((f) => f && typeof f.id === 'string' && typeof f.name === 'string')
+        .map((f) => ({
+          id: f.id,
+          name: f.name,
+          createdAt: f.createdAt ?? Date.now(),
+          ...(typeof f.parentId === 'string' && f.parentId ? { parentId: f.parentId } : {}),
+        })),
+    )
   } catch {
     return []
   }
@@ -226,4 +230,5 @@ export function clearAllData(): void {
   localStorage.removeItem(FOLDERS_KEY)
   localStorage.removeItem(HISTORY_KEY)
   localStorage.removeItem(RECORDS_KEY)
+  localStorage.removeItem('tizhou.browseOrder.v1')
 }

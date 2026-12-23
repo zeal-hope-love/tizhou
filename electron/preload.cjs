@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('tizhouDesktop', {
   },
   agentConfigure: (options) => ipcRenderer.invoke('tizhou:agent-configure', options),
   agentStatus: () => ipcRenderer.invoke('tizhou:agent-status'),
+  agentActivity: (limit) => ipcRenderer.invoke('tizhou:agent-activity', limit),
+  agentActivityClear: () => ipcRenderer.invoke('tizhou:agent-activity-clear'),
   agentRegenerateToken: () => ipcRenderer.invoke('tizhou:agent-regenerate-token'),
   onAgentRequest: (cb) => {
     const handler = (_event, request) => cb(request)

@@ -55,7 +55,6 @@ export function MePage({ banks, onOpenSettings, onOpenAbout }: Props) {
           </h2>
           <span className="achievement-tier">{tier.title}</span>
         </div>
-        <p className="muted small">从第一次作答开始累计，记录只保存在本机。</p>
 
         <div className="achievement-hero">
           <div className="achievement-hero-glow" aria-hidden="true" />
@@ -103,10 +102,10 @@ export function MePage({ banks, onOpenSettings, onOpenAbout }: Props) {
 
         <p className="achievement-next muted small">
           {totalAnswered === 0
-            ? '还没有答题记录，去题库练一道就能点亮第一个称号。'
+            ? '还没有答题记录，去练一道题吧。'
             : nextTier
               ? `再答 ${nextTier.at - totalAnswered} 题，解锁「${nextTier.title}」`
-              : '已经解锁最高称号，继续保持。'}
+              : '已解锁最高称号。'}
         </p>
       </section>
 

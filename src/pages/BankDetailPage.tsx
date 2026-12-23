@@ -4,7 +4,9 @@ import {
   ArrowUpFromLine,
   ChevronRight,
   Eye,
+  GitBranch,
   History,
+  House,
   ListChecks,
   Pencil,
   PenLine,
@@ -19,7 +21,12 @@ import type {
   RecordFilter,
 } from '../types'
 import { accuracyOf, formatDate, formatShortDateTime, isObjective } from '../lib/utils'
-import { RECORD_MODE_LABEL, recordShortSummary } from '../lib/records'
+import {
+  RECORD_MODE_LABEL,
+  isWrongReplay,
+  recordBranchText,
+  recordShortSummary,
+} from '../lib/records'
 import { Modal } from '../components/Modal'
 
 interface Props {
@@ -31,6 +38,8 @@ interface Props {
   onOpenRecords: () => void
   onOpenQuestions: () => void
   onBack: () => void
+  /** 直接回到根目录（我的题库） */
+  onHome: () => void
   onStart: (config: PracticeConfig) => void
   onResume: () => void
   onClearProgress: () => void
@@ -55,6 +64,7 @@ export function BankDetailPage({
   onOpenRecords,
   onOpenQuestions,
   onBack,
+  onHome,
   onStart,
   onResume,
   onClearProgress,
@@ -82,6 +92,7 @@ export function BankDetailPage({
     .slice()
     .sort((a, b) => b.finishedAt - a.finishedAt)
   const shownRecords = bankRecords.slice(0, 2)
+  const recordById = new Map(records.map((record) => [record.id, record]))
 
   const resumeTotal = progress
     ? progress.queueIds.filter((id) => bank.questions.some((q) => q.id === id)).length
@@ -154,9 +165,20 @@ export function BankDetailPage({
   return (
     <div className="page">
       <div className="page-head bank-detail-head">
-        <button className="btn btn-ghost" onClick={onBack}>
-          <ArrowLeft size={16} /> 全部题库
-        </button>
+        <div className="bank-detail-nav">
+          <button className="btn btn-ghost" onClick={onBack}>
+            <ArrowLeft size={16} /> 返回上一级
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onHome}
+            aria-label="返回我的题库（根目录）"
+            title="返回我的题库（根目录）"
+          >
+            <House size={17} />
+          </button>
+        </div>
         <h1 className="bank-detail-title">{bank.name}</h1>
         <div className="head-actions">
           <button className="icon-btn" onClick={() => setRenameOpen(true)} aria-label="重命名">
@@ -283,6 +305,9 @@ export function BankDetailPage({
         ) : (
           <div className="record-list">
             {shownRecords.map((record) => {
+              const parentRecord = record.parentRecordId
+                ? recordById.get(record.parentRecordId) ?? null
+                : null
               return (
                 <div
                   key={record.id}
@@ -308,7 +333,15 @@ export function BankDetailPage({
                     {RECORD_MODE_LABEL[record.mode]}
                   </span>
                   <span className="record-row-main">
-                    <span className="record-row-title">{recordShortSummary(record)}</span>
+                    <span className="record-row-title-row">
+                      <span className="record-row-title">{recordShortSummary(record)}</span>
+                      {isWrongReplay(record) && (
+                        <span className="record-branch-tag" title="由「错题再练」分支产生">
+                          <GitBranch size={11} aria-hidden="true" />
+                          {recordBranchText(record, parentRecord)}
+                        </span>
+                      )}
+                    </span>
                     <span className="record-row-sub muted small">
                       {formatShortDateTime(record.finishedAt)}
                     </span>
