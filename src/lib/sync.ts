@@ -228,12 +228,6 @@ export async function addHostAddressesToCode(code: string, addrs: string[]): Pro
   return encodeCode({ ...payload, sdp })
 }
 
-// 只解析连接码类型，不建立连接：便于用一个输入框同时接收创建码与应答码
-export async function peekSignalType(code: string): Promise<'offer' | 'answer'> {
-  const payload = await decodeCode(code)
-  return payload.t
-}
-
 export class SyncPeer {
   private pc: RTCPeerConnection | null = null
   private channel: RTCDataChannel | null = null
@@ -309,7 +303,7 @@ export class SyncPeer {
 
   async acceptOffer(code: string): Promise<string> {
     const payload = await decodeCode(code)
-    if (payload.t !== 'offer') throw new Error('这是应答码，请粘贴创建方的连接码')
+    if (payload.t !== 'offer') throw new Error('连接码类型不正确：这里需要对方提供的创建码')
     const pc = this.ensurePeer(false)
     await pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp })
     const answer = await pc.createAnswer()
@@ -321,7 +315,7 @@ export class SyncPeer {
 
   async acceptAnswer(code: string): Promise<void> {
     const payload = await decodeCode(code)
-    if (payload.t !== 'answer') throw new Error('这是创建码，请粘贴对方的应答码')
+    if (payload.t !== 'answer') throw new Error('连接码类型不正确：这里需要对方返回的连接数据')
     if (!this.pc) throw new Error('请先生成创建码')
     await this.pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp })
   }

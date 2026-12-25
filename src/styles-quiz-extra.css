@@ -31,3 +31,38 @@
 }
 
 /* 考试切题复用 styles.css 的 .question-deck 轨道（与答题页一致），这里不再单独定义动画 */
+
+/* ---------- 练习 / 考试概览抽屉：当前正在刷的题库 ---------- */
+.study-sheet-bank {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.study-sheet-bank > svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.study-sheet-bank-label {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.study-sheet-bank-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
+  color: var(--text);
+}

@@ -569,6 +569,32 @@
   margin: 0;
 }
 
+/* 「不支持」区补一句出路说明：这些格式可以交给 AI 整理后经 Agent 接口写入 */
+.import-format-hint {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  color: var(--text-2);
+  line-height: 1.6;
+}
+
+.import-format-link {
+  margin-left: 4px;
+  /* 触摸热区补到 ~44px 高：负外边距抵消占位，视觉上仍是行内文字 */
+  padding: 4px 2px;
+  margin: -4px -2px -4px 4px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.import-format-link:hover {
+  text-decoration: underline;
+}
+
 @media (max-width: 560px) {
   .import-formats {
     grid-template-columns: 1fr;

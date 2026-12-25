@@ -44,6 +44,9 @@ export function AgentActivityPanel() {
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [clearing, setClearing] = useState(false)
+  // 「N 分钟前」只在重渲染时才会重算：快照没变化（Agent 停止请求）时数字会停在原地，
+  // 看起来像时钟坏了。这里每 20 秒强制走一次渲染，让相对时间始终保持真实。
+  const [, setTick] = useState(0)
 
   const loadSnapshot = async () => {
     if (!supported) return
@@ -63,7 +66,13 @@ export function AgentActivityPanel() {
     const timer = window.setInterval(() => {
       void loadSnapshot()
     }, 3000)
-    return () => window.clearInterval(timer)
+    const ticker = window.setInterval(() => {
+      setTick((value) => value + 1)
+    }, 20000)
+    return () => {
+      window.clearInterval(timer)
+      window.clearInterval(ticker)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supported])
 
@@ -110,9 +119,6 @@ export function AgentActivityPanel() {
         <div className="agent-activity-head">
           <div className="settings-head">
             <h2>Agent 活动</h2>
-            <p className="muted small">
-              2 分钟内有过请求即在线。
-            </p>
           </div>
           <div className="agent-activity-actions">
             <button

@@ -30,6 +30,17 @@ export interface AgentImportQuestion {
   aiGenerated?: boolean
 }
 
+/** 单题部分更新：只传要改的字段，空字符串表示清空 */
+export interface AgentQuestionPatch {
+  type?: QType
+  stem?: string
+  options?: QOption[]
+  answer?: string
+  explanation?: string
+  tip?: string
+  aiGenerated?: boolean
+}
+
 export interface ParsedAgentBank {
   id?: string
   name?: string
@@ -256,6 +267,129 @@ export function parseAgentImport(input: unknown): ParsedAgentImport {
   return { mode, banks }
 }
 
+/** 解析「加题」请求：单题、题目数组或 { questions: [...] } */
+export function parseAgentQuestions(input: unknown): AgentImportQuestion[] {
+  let source = input
+  if (typeof source === 'string') {
+    const text = source.replace(/^\uFEFF/, '').trim()
+    if (!text) return []
+    try {
+      source = JSON.parse(text)
+    } catch {
+      throw new Error('请求体不是有效的 JSON')
+    }
+  }
+  const obj = asRecord(source)
+  let rawList: unknown[] | null = null
+  if (Array.isArray(source)) rawList = source
+  else if (obj && Array.isArray(obj.questions)) rawList = obj.questions
+  else if (obj && Array.isArray(obj.items)) rawList = obj.items
+  else if (obj) rawList = [obj]
+  if (!rawList) return []
+  return rawList
+    .map(parseQuestion)
+    .filter((q): q is AgentImportQuestion => Boolean(q && q.stem))
+}
+
+/** 解析「改题」请求：只读取明确给出的字段，空字符串代表清空 */
+export function parseAgentQuestionPatch(input: unknown): AgentQuestionPatch {
+  let source = input
+  if (typeof source === 'string') {
+    const text = source.replace(/^\uFEFF/, '').trim()
+    if (!text) throw new Error('请求体为空，请提交要修改的字段')
+    try {
+      source = JSON.parse(text)
+    } catch {
+      throw new Error('请求体不是有效的 JSON')
+    }
+  }
+  const obj = asRecord(source)
+  if (!obj) throw new Error('请求体不是有效的 JSON 对象')
+  const patch: AgentQuestionPatch = {}
+  if (obj.type !== undefined) {
+    if (typeof obj.type !== 'string' || !VALID_TYPES.includes(obj.type as QType)) {
+      throw new Error(`不支持的题型：${String(obj.type)}（可用：${VALID_TYPES.join(' / ')}）`)
+    }
+    patch.type = obj.type as QType
+  }
+  if (
+    obj.stem !== undefined ||
+    obj.question !== undefined ||
+    obj.title !== undefined ||
+    obj.content !== undefined
+  ) {
+    const stem = readText(obj.stem, obj.question, obj.title, obj.content)
+    if (!stem) throw new Error('题干不能为空')
+    patch.stem = stem
+  }
+  if (obj.options !== undefined) {
+    patch.options = readOptions(obj.options)
+  }
+  if (obj.answer !== undefined || obj.correctAnswer !== undefined || obj.correct !== undefined) {
+    patch.answer = readAnswer(obj)
+  }
+  if (obj.explanation !== undefined || obj.analysis !== undefined || obj.analyze !== undefined) {
+    patch.explanation = readText(obj.explanation, obj.analysis, obj.analyze)
+  }
+  if (
+    obj.tip !== undefined ||
+    obj.memoryTip !== undefined ||
+    obj.memo !== undefined ||
+    obj.memory !== undefined
+  ) {
+    patch.tip = readText(obj.tip, obj.memoryTip, obj.memo, obj.memory)
+  }
+  if (typeof obj.aiGenerated === 'boolean') patch.aiGenerated = obj.aiGenerated
+  if (Object.keys(patch).length === 0) {
+    throw new Error('没有可更新的字段：可传 type / stem / options / answer / explanation / tip')
+  }
+  return patch
+}
+
+/** 把部分更新应用到已有题目，校验题型、选项与答案的一致性 */
+export function applyAgentQuestionPatch(current: Question, patch: AgentQuestionPatch): Question {
+  const nextType = patch.type ?? current.type
+  const isChoice = nextType === 'single' || nextType === 'multiple'
+  let options = patch.options !== undefined ? patch.options : current.options
+  if (!isChoice) options = []
+  if (isChoice) {
+    if (options.length < 2) throw new Error('选择题至少需要 2 个选项')
+    const keys = new Set<string>()
+    for (const option of options) {
+      if (keys.has(option.key)) throw new Error(`选项 key 重复：${option.key}`)
+      keys.add(option.key)
+    }
+  }
+  const rawAnswer = patch.answer !== undefined ? patch.answer : current.answer
+  const answer = sanitizeAnswer(rawAnswer, nextType)
+  if (isChoice && rawAnswer.trim()) {
+    if (!answer) throw new Error('答案只能由选项字母组成（如 A 或 ABD）')
+    const keys = new Set(options.map((option) => option.key))
+    const missing = answer.split('').filter((letter) => !keys.has(letter))
+    if (missing.length) {
+      throw new Error(`答案 ${answer} 引用了不存在的选项：${missing.join('、')}`)
+    }
+    if (nextType === 'single' && answer.length !== 1) {
+      throw new Error('单选题答案只能有一个选项')
+    }
+  }
+  if (nextType === 'judge' && rawAnswer.trim() && answer !== '对' && answer !== '错') {
+    throw new Error('判断题答案只能是「对」或「错」')
+  }
+  const stem = patch.stem !== undefined ? patch.stem : current.stem
+  if (!stem.trim()) throw new Error('题干不能为空')
+  return {
+    ...current,
+    type: nextType,
+    stem,
+    options,
+    answer,
+    explanation: patch.explanation !== undefined ? patch.explanation : current.explanation,
+    tip: patch.tip !== undefined ? patch.tip : current.tip,
+    aiGenerated: patch.aiGenerated !== undefined ? patch.aiGenerated : current.aiGenerated,
+  }
+}
+
 /** 题干指纹：去掉空白与标点后的 FNV-1a，用于 Agent 拿不到题目 id 时回写 */
 export function fingerprintOf(stem: string): string {
   const text = normalizeText(stem)
@@ -267,7 +401,7 @@ export function fingerprintOf(stem: string): string {
   return (hash >>> 0).toString(36)
 }
 
-function matchQuestion(questions: Question[], item: AgentImportQuestion): Question | undefined {
+export function matchQuestion(questions: Question[], item: AgentImportQuestion): Question | undefined {
   if (item.id) {
     const byId = questions.find((q) => q.id === item.id)
     if (byId) return byId
@@ -281,7 +415,7 @@ function matchQuestion(questions: Question[], item: AgentImportQuestion): Questi
   return questions.find((q) => normalizeText(q.stem) === stemKey)
 }
 
-function buildQuestion(item: AgentImportQuestion, fallbackType?: QType): Question {
+export function buildQuestion(item: AgentImportQuestion, fallbackType?: QType): Question {
   const type = item.type ?? fallbackType ?? inferType(item.stem, item.options, item.answer ?? '')
   return {
     id: item.id || uid(),

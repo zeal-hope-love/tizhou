@@ -72,6 +72,8 @@ export function ImportPage({
 }: Props) {
   const toast = useToast()
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // 只有桌面 / 鸿蒙端有 Agent 接口；网页版点了也到不了，文案要给另一条出路
+  const agentReady = Boolean(window.tizhouDesktop?.agentStatus || window.tizhouHarmony?.agentStatus)
   const [parsing, setParsing] = useState(false)
   const [error, setError] = useState('')
   const [drafts, setDrafts] = useState<DraftItem[]>([])
@@ -347,6 +349,16 @@ export function ImportPage({
               <ul className="import-format-list">
                 <li className="import-format-item">扫描件 / 图片 PDF</li>
                 <li className="import-format-item">旧版 .doc</li>
+                <li className="import-format-item import-format-hint">
+                  {agentReady
+                    ? '以上格式可先让 AI 整理，再通过 Agent 接口直接写入题库'
+                    : '以上格式可先让 AI 整理成 JSON，再拖进来导入'}
+                  {agentReady && onOpenConnect && (
+                    <button type="button" className="import-format-link" onClick={onOpenConnect}>
+                      去互联
+                    </button>
+                  )}
+                </li>
               </ul>
             </div>
           </div>

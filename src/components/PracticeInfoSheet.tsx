@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronsRight, Focus, SlidersHorizontal, Vibrate, X } from 'lucide-react'
+import { BookOpen, ChevronsRight, Focus, SlidersHorizontal, Vibrate, X } from 'lucide-react'
 import { formatClockDuration } from '../lib/study'
 import { tapFeedback } from '../lib/haptics'
 
@@ -18,6 +18,8 @@ interface Props {
   open: boolean
   onClose: () => void
   mode: PracticeSheetMode
+  /** 当前正在刷的题库名称 */
+  bankName: string
   /** 本次练习已进行的秒数 */
   seconds: number
   prefs: PracticePrefs
@@ -71,6 +73,7 @@ export function PracticeInfoSheet({
   open,
   onClose,
   mode,
+  bankName,
   seconds,
   prefs,
   onChangePrefs,
@@ -127,6 +130,12 @@ export function PracticeInfoSheet({
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </button>
+        </div>
+
+        <div className="study-sheet-bank" title={bankName}>
+          <BookOpen size={15} aria-hidden="true" />
+          <span className="study-sheet-bank-label">当前题库</span>
+          <span className="study-sheet-bank-name">{bankName}</span>
         </div>
 
         <div className="study-sheet-stats study-sheet-stats-single">

@@ -56,7 +56,13 @@ interface Props {
   /** 专注模式是否开启 */
   focusMode: boolean
   config: PracticeConfig
-  initial?: { queueIds: string[]; index: number; practice?: PracticeSessionState }
+  initial?: {
+    queueIds: string[]
+    index: number
+    practice?: PracticeSessionState
+    /** 从记录里「继续」时带上原记录 id，续写同一条记录而不是新建一条 */
+    recordId?: string
+  }
   onExit: () => void
   onApplyResults: (
     results: { id: string; correct: boolean; userAnswer?: string }[],
@@ -390,9 +396,9 @@ function PracticeSession({
     ...(initial?.practice?.outcomes ?? {}),
   }))
   const [finished, setFinished] = useState(false)
-  /** 本轮结束后写入的练习记录 id，用于结果页的「查看答题情况」 */
-  const [savedRecordId, setSavedRecordId] = useState<string | null>(null)
-  const recordIdRef = useRef<string | null>(null)
+  /** 本轮结束后写入的练习记录 id，用于结果页的「查看答题情况」；从记录继续时沿用原 id */
+  const [savedRecordId, setSavedRecordId] = useState<string | null>(initial?.recordId ?? null)
+  const recordIdRef = useRef<string | null>(initial?.recordId ?? null)
   const [hideAnswer, setHideAnswer] = useState(() => initial?.practice?.hideAnswer === true)
   const [autoNextPending, setAutoNextPending] = useState(false)
   // 切题是一条可拖动的横向卡片轨道：dragX 跟手，index 在动画落位后才更新
@@ -1186,9 +1192,6 @@ function PracticeSession({
             <ArrowLeft size={18} />
           </button>
           <div className="mode-switch">
-            <button type="button" onClick={() => handleModeClick('answer')}>
-              <PenLine size={14} /> 答题
-            </button>
             <button
               type="button"
               className="active"
@@ -1199,6 +1202,9 @@ function PracticeSession({
               title="查看背题概览与答题设置"
             >
               <BookOpen size={14} /> 背题
+            </button>
+            <button type="button" onClick={() => handleModeClick('answer')}>
+              <PenLine size={14} /> 答题
             </button>
           </div>
           <button
@@ -1305,6 +1311,7 @@ function PracticeSession({
           open={infoOpen}
           onClose={() => setInfoOpen(false)}
           mode="recite"
+          bankName={bank.name}
           seconds={sessionSeconds}
           prefs={{ instantJudge, autoNextOnCorrect, hapticsEnabled, focusMode }}
           onChangePrefs={onUpdateSettings}
@@ -1327,6 +1334,9 @@ function PracticeSession({
           <ArrowLeft size={18} />
         </button>
         <div className="mode-switch">
+          <button type="button" onClick={() => handleModeClick('recite')}>
+            <BookOpen size={14} /> 背题
+          </button>
           <button
             type="button"
             className="active"
@@ -1337,9 +1347,6 @@ function PracticeSession({
             title="查看练习概览与答题设置"
           >
             <PenLine size={14} /> 答题
-          </button>
-          <button type="button" onClick={() => handleModeClick('recite')}>
-            <BookOpen size={14} /> 背题
           </button>
         </div>
         <button
@@ -1586,6 +1593,7 @@ function PracticeSession({
         open={infoOpen}
         onClose={() => setInfoOpen(false)}
         mode="answer"
+        bankName={bank.name}
         seconds={sessionSeconds}
         prefs={{ instantJudge, autoNextOnCorrect, hapticsEnabled, focusMode }}
         onChangePrefs={onUpdateSettings}

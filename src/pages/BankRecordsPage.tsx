@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronRight, Eye, GitBranch, PenLine, Timer } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Eye, GitBranch, PenLine, Play, Timer } from 'lucide-react'
 import type { Bank, PracticeRecord, RecordFilter } from '../types'
 import { formatShortDateTime } from '../lib/utils'
 import { formatClockDuration } from '../lib/study'
@@ -17,10 +17,21 @@ interface Props {
   onOpenRecord: (record: PracticeRecord, filter?: RecordFilter) => void
   /** 把这一轮的错题直接再练一遍（新开一条分支记录） */
   onWrongReplay?: (record: PracticeRecord) => void
+  /** 正停在半路的那条答题 / 背题记录：接着上次的位置继续 */
+  resumableRecordId?: string | null
+  onResumeRecord?: (record: PracticeRecord) => void
   onBack: () => void
 }
 
-export function BankRecordsPage({ bank, records, onOpenRecord, onWrongReplay, onBack }: Props) {
+export function BankRecordsPage({
+  bank,
+  records,
+  onOpenRecord,
+  onWrongReplay,
+  resumableRecordId,
+  onResumeRecord,
+  onBack,
+}: Props) {
   const bankRecords = records
     .filter((record) => record.bankId === bank.id)
     .slice()
@@ -96,6 +107,20 @@ export function BankRecordsPage({ bank, records, onOpenRecord, onWrongReplay, on
                   </span>
                 </span>
                 <span className="record-row-side">
+                  {onResumeRecord && resumableRecordId === record.id && (
+                    <button
+                      type="button"
+                      className="record-continue-chip"
+                      title="接着上次停下的位置继续这一轮"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onResumeRecord(record)
+                      }}
+                    >
+                      <Play size={11} aria-hidden="true" />
+                      继续
+                    </button>
+                  )}
                   {wrongCount > 0 && (
                     <button
                       type="button"

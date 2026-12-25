@@ -13,6 +13,8 @@ import { sanitizeFolders } from './lib/folders'
 
 const BANKS_KEY = 'tizhou.banks.v1'
 const SETTINGS_KEY = 'tizhou.settings.v1'
+/** 迁移标记：写过一次新版设置后，就不再拿「旧默认快照」去覆盖用户的选择 */
+const SETTINGS_MIGRATED_KEY = 'tizhou.settings.v1.migrated'
 const PROGRESS_KEY = 'tizhou.progress.v1'
 const FOLDERS_KEY = 'tizhou.folders.v1'
 const HISTORY_KEY = 'tizhou.history.v1'
@@ -21,11 +23,39 @@ const RECORDS_KEY = 'tizhou.records.v1'
 export const DEFAULT_SETTINGS: AppSettings = {
   agentEnabled: true,
   instantJudge: true,
+  autoNextOnCorrect: true,
+  swipeDistance: 'short',
+  hapticsEnabled: true,
+  syncEnabled: false,
+  focusMode: false,
+}
+
+/**
+ * 旧版本把 DEFAULT_SETTINGS 原样写进 localStorage，所以老用户盘里躺着的是
+ * 「上一版的默认值」而不是「用户亲自选的」。升级到 1.6.0 时，如果整份设置
+ * 恰好等于旧默认快照，就认为用户从未改过，按新默认处理（答对自动下一题 = 开）。
+ * 只要用户动过任意一项，就不动他的选择。
+ */
+const LEGACY_DEFAULT_SETTINGS: AppSettings = {
+  agentEnabled: true,
+  instantJudge: true,
   autoNextOnCorrect: false,
   swipeDistance: 'short',
   hapticsEnabled: true,
   syncEnabled: false,
   focusMode: false,
+}
+
+function isLegacyDefaultSettings(value: AppSettings): boolean {
+  return (
+    value.agentEnabled === LEGACY_DEFAULT_SETTINGS.agentEnabled &&
+    value.instantJudge === LEGACY_DEFAULT_SETTINGS.instantJudge &&
+    value.autoNextOnCorrect === LEGACY_DEFAULT_SETTINGS.autoNextOnCorrect &&
+    value.swipeDistance === LEGACY_DEFAULT_SETTINGS.swipeDistance &&
+    value.hapticsEnabled === LEGACY_DEFAULT_SETTINGS.hapticsEnabled &&
+    value.syncEnabled === LEGACY_DEFAULT_SETTINGS.syncEnabled &&
+    value.focusMode === LEGACY_DEFAULT_SETTINGS.focusMode
+  )
 }
 
 export function normalizeQuestion(raw: Partial<Question>): Question {
@@ -89,10 +119,11 @@ export function loadSettings(): AppSettings {
     if (!raw) return { ...DEFAULT_SETTINGS }
     const parsed = JSON.parse(raw) as Partial<AppSettings>
     // 旧版本留下的 AI 接口字段直接忽略，只读取当前有效设置
-    return {
+    const settings: AppSettings = {
       agentEnabled: parsed.agentEnabled !== false,
       instantJudge: parsed.instantJudge !== false,
-      autoNextOnCorrect: parsed.autoNextOnCorrect === true,
+      // 默认开启：老数据里没有这个字段时也按「开」处理，只有显式关掉才保持关
+      autoNextOnCorrect: parsed.autoNextOnCorrect !== false,
       swipeDistance:
         parsed.swipeDistance === 'medium' || parsed.swipeDistance === 'long'
           ? parsed.swipeDistance
@@ -101,6 +132,15 @@ export function loadSettings(): AppSettings {
       syncEnabled: parsed.syncEnabled === true,
       focusMode: parsed.focusMode === true,
     }
+    // 盘里那份恰好是上一版默认值、且还没迁移过 → 用户没改过，跟随新默认。
+    // 迁移只做一次：之后用户再手动关掉，也不会被再次覆盖成「开」。
+    const migrated = localStorage.getItem(SETTINGS_MIGRATED_KEY) === '1'
+    if (!migrated && isLegacyDefaultSettings(settings)) {
+      localStorage.setItem(SETTINGS_MIGRATED_KEY, '1')
+      return { ...DEFAULT_SETTINGS }
+    }
+    if (!migrated) localStorage.setItem(SETTINGS_MIGRATED_KEY, '1')
+    return settings
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
@@ -109,6 +149,7 @@ export function loadSettings(): AppSettings {
 export function saveSettings(settings: AppSettings): void {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+    localStorage.setItem(SETTINGS_MIGRATED_KEY, '1')
   } catch {
     // ignore
   }

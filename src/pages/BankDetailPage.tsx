@@ -10,6 +10,7 @@ import {
   ListChecks,
   Pencil,
   PenLine,
+  Play,
   Timer,
   Trash2,
 } from 'lucide-react'
@@ -38,6 +39,9 @@ interface Props {
   onOpenRecord: (record: PracticeRecord, filter?: RecordFilter) => void
   /** 把这一轮的错题直接再练一遍（新开一条分支记录） */
   onWrongReplay?: (record: PracticeRecord) => void
+  /** 正停在半路的那条答题 / 背题记录：接着上次的位置继续 */
+  resumableRecordId?: string | null
+  onResumeRecord?: (record: PracticeRecord) => void
   onOpenRecords: () => void
   onOpenQuestions: () => void
   onBack: () => void
@@ -65,6 +69,8 @@ export function BankDetailPage({
   records,
   onOpenRecord,
   onWrongReplay,
+  resumableRecordId,
+  onResumeRecord,
   onOpenRecords,
   onOpenQuestions,
   onBack,
@@ -149,16 +155,16 @@ export function BankDetailPage({
 
   const modeCards: { key: Mode; title: string; desc: string; icon: ReactNode }[] = [
     {
-      key: 'answer',
-      title: '答题练习',
-      desc: '顺序或随机刷题，即时判分，自动收录错题',
-      icon: <PenLine size={20} />,
-    },
-    {
       key: 'recite',
       title: '背题模式',
       desc: '答案直接展示，逐题过一遍，支持隐藏自测',
       icon: <Eye size={20} />,
+    },
+    {
+      key: 'answer',
+      title: '答题练习',
+      desc: '顺序或随机刷题，即时判分，自动收录错题',
+      icon: <PenLine size={20} />,
     },
     {
       key: 'exam',
@@ -353,6 +359,20 @@ export function BankDetailPage({
                     </span>
                   </span>
                   <span className="record-row-side">
+                    {onResumeRecord && resumableRecordId === record.id && (
+                      <button
+                        type="button"
+                        className="record-continue-chip"
+                        title="接着上次停下的位置继续这一轮"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onResumeRecord(record)
+                        }}
+                      >
+                        <Play size={11} aria-hidden="true" />
+                        继续
+                      </button>
+                    )}
                     {wrongCountOf(record) > 0 && onWrongReplay && (
                       <button
                         type="button"

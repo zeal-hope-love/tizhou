@@ -973,6 +973,7 @@ function ExamSession({
         open={infoOpen}
         onClose={() => setInfoOpen(false)}
         mode="exam"
+        bankName={bank.name}
         seconds={sessionSeconds}
         prefs={{
           instantJudge: settings.instantJudge !== false,

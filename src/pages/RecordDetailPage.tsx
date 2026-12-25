@@ -7,6 +7,7 @@ import {
   Eye,
   GitBranch,
   Minus,
+  Play,
   RotateCcw,
   Trash2,
   X,
@@ -41,6 +42,9 @@ interface Props {
   onBack: () => void
   onPracticeAgain: () => void
   onPracticeWrong?: () => void
+  /** 这一轮正停在半路、现场还在：可以从上次的位置接着继续 */
+  resumable?: boolean
+  onResumeRecord?: () => void
   onDelete: () => void
 }
 
@@ -156,6 +160,8 @@ export function RecordDetailPage({
   onBack,
   onPracticeAgain,
   onPracticeWrong,
+  resumable,
+  onResumeRecord,
   onDelete,
 }: Props) {
   const toast = useToast()
@@ -216,6 +222,15 @@ export function RecordDetailPage({
         </button>
         <h1>答题情况</h1>
         <div className="head-actions">
+          {resumable && onResumeRecord && (
+            <button
+              className="btn btn-soft btn-sm record-continue-btn"
+              onClick={onResumeRecord}
+              title="接着上次停下的位置继续这一轮"
+            >
+              <Play size={15} /> 继续
+            </button>
+          )}
           <button className="btn btn-ghost btn-sm" onClick={onPracticeAgain}>
             <RotateCcw size={15} /> 再练一次
           </button>

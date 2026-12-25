@@ -1,34 +1,4 @@
-export const LAN_PORT = 47833
 const CHUNK_SIZE = 600
-
-interface LanChunk {
-  /** 分片总数 */
-  total: number
-  /** 当前分片序号 */
-  idx: number
-  /** 分片内容 */
-  data: string
-}
-
-export interface LanAnnounceMessage extends LanChunk {
-  t: 'tz-announce'
-  v: 1
-  room: string
-  /** 发送方实例 id，用于过滤本机广播与匹配拒绝消息 */
-  inst: string
-  device: string
-  /** 发送方所在端：web / desktop / harmony */
-  plat: string
-  at: number
-}
-
-export interface LanProbeMessage {
-  t: 'tz-probe'
-  v: 1
-  inst: string
-  device: string
-  at: number
-}
 
 export interface LanDevice {
   room: string

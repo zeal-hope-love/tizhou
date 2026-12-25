@@ -24,6 +24,7 @@ import type {
   PracticeRecord,
   PracticeRecordDraft,
   PracticeSessionState,
+  Question,
   QuestionDraft,
   RecordFilter,
   View,
@@ -43,6 +44,7 @@ import {
   saveSettings,
 } from './storage'
 import { applyResultsToBank, uid } from './lib/utils'
+import { isRecordResumable } from './lib/records'
 import { ensureFolderPath, folderDescendantIds, folderPathName } from './lib/folders'
 import {
   dirOrderKey,
@@ -75,7 +77,12 @@ import {
   agentProgressView,
   agentQuestionView,
   applyAgentImport,
+  applyAgentQuestionPatch,
+  buildQuestion,
+  matchQuestion,
   parseAgentImport,
+  parseAgentQuestionPatch,
+  parseAgentQuestions,
   summariseImport,
   type ParsedAgentImport,
 } from './lib/agent'
@@ -702,6 +709,101 @@ export function App() {
           questions: bank.questions.slice(start, start + limit).map(agentQuestionView),
         }
       },
+      addQuestions: (bankId, payload) => {
+        const bank = banksRef.current.find((b) => b.id === bankId)
+        if (!bank) throw new Error('没有找到题库：' + bankId)
+        const items = parseAgentQuestions(payload)
+        if (!items.length) throw new Error('没有可添加的题目：每题至少要有 stem（题干）')
+        const questions = bank.questions.slice()
+        const created: Question[] = []
+        let skipped = 0
+        for (const item of items) {
+          if (matchQuestion(questions, item)) {
+            skipped += 1
+            continue
+          }
+          const question = buildQuestion(item)
+          questions.push(question)
+          created.push(question)
+        }
+        if (created.length) {
+          const nextBank: Bank = { ...bank, questions, updatedAt: Date.now() }
+          const next = banksRef.current.map((b) => (b.id === bankId ? nextBank : b))
+          banksRef.current = next
+          setBanks(next)
+          saveBanks(next)
+        }
+        return {
+          bankId,
+          bankName: bank.name,
+          added: created.length,
+          skipped,
+          total: items.length,
+          remaining: questions.length,
+          questions: created.map(agentQuestionView),
+        }
+      },
+      updateQuestion: (bankId, questionId, patch) => {
+        const bank = banksRef.current.find((b) => b.id === bankId)
+        if (!bank) throw new Error('没有找到题库：' + bankId)
+        const index = bank.questions.findIndex((q) => q.id === questionId)
+        if (index < 0) throw new Error('没有找到题目：' + questionId)
+        const parsedPatch = parseAgentQuestionPatch(patch)
+        const updated = applyAgentQuestionPatch(bank.questions[index], parsedPatch)
+        const questions = bank.questions.slice()
+        questions[index] = updated
+        const nextBank: Bank = { ...bank, questions, updatedAt: Date.now() }
+        const next = banksRef.current.map((b) => (b.id === bankId ? nextBank : b))
+        banksRef.current = next
+        setBanks(next)
+        saveBanks(next)
+        return {
+          bankId,
+          bankName: bank.name,
+          questionId,
+          question: agentQuestionView(updated),
+          remaining: questions.length,
+        }
+      },
+      deleteQuestions: (bankId, ids) => {
+        const bank = banksRef.current.find((b) => b.id === bankId)
+        if (!bank) throw new Error('没有找到题库：' + bankId)
+        const remove = new Set(ids.filter(Boolean))
+        if (!remove.size) throw new Error('缺少要删除的题目 id')
+        const removed = bank.questions.filter((q) => remove.has(q.id))
+        if (!removed.length) throw new Error('没有找到题目：' + ids.join('、'))
+        const questions = bank.questions.filter((q) => !remove.has(q.id))
+        const nextBank: Bank = { ...bank, questions, updatedAt: Date.now() }
+        const next = banksRef.current.map((b) => (b.id === bankId ? nextBank : b))
+        banksRef.current = next
+        setBanks(next)
+        saveBanks(next)
+        setProgress((prev) => {
+          const saved = prev[bankId]
+          if (!saved) return prev
+          const queueIds = saved.queueIds.filter((id) => !remove.has(id))
+          if (queueIds.length === saved.queueIds.length) return prev
+          const nextProgress = { ...prev }
+          if (!queueIds.length) {
+            delete nextProgress[bankId]
+          } else {
+            nextProgress[bankId] = {
+              ...saved,
+              queueIds,
+              index: Math.min(Math.max(0, saved.index), queueIds.length - 1),
+              updatedAt: Date.now(),
+            }
+          }
+          return nextProgress
+        })
+        return {
+          bankId,
+          bankName: bank.name,
+          deleted: removed.map((q) => q.id),
+          count: removed.length,
+          remaining: questions.length,
+        }
+      },
       getCurrent: () => {
         const currentView = viewRef.current
         if (currentView.name !== 'practice') {
@@ -864,6 +966,21 @@ export function App() {
     })
   }
 
+  /** 找出 progress 对应的那条练习记录：同模式、同题序的记录里取最近更新的一条 */
+  const findResumableRecord = (
+    bank: Bank,
+    saved: PracticeProgress | undefined,
+  ): PracticeRecord | null => {
+    if (!saved) return null
+    let best: PracticeRecord | null = null
+    for (const record of practiceRecords) {
+      if (record.bankId !== bank.id) continue
+      if (!isRecordResumable(record, saved, bank.questions)) continue
+      if (!best || record.finishedAt > best.finishedAt) best = record
+    }
+    return best
+  }
+
   const resumePractice = (bank: Bank) => {
     const saved = progress[bank.id]
     if (!saved) return
@@ -875,6 +992,9 @@ export function App() {
       return
     }
     const index = Math.min(Math.max(0, saved.index), queueIds.length - 1)
+    // 答题 / 背题：接着原记录续写，避免每次「继续」都多出一条重复记录
+    const resumeRecordId =
+      saved.mode === 'exam' ? undefined : findResumableRecord(bank, saved)?.id
     setView({
       name: 'practice',
       bankId: bank.id,
@@ -882,6 +1002,7 @@ export function App() {
       resume: {
         queueIds,
         index,
+        ...(resumeRecordId ? { recordId: resumeRecordId } : {}),
         ...(saved.mode === 'exam' && saved.answers
           ? { answers: saved.answers }
           : {}),
@@ -894,6 +1015,15 @@ export function App() {
         ? { branch: { parentRecordId: saved.parentRecordId } }
         : {}),
     })
+  }
+
+  /** 从某条练习记录点「继续」：只有正停在半路、现场还在的那一轮才接得上 */
+  const resumeRecord = (record: PracticeRecord) => {
+    const bank = banks.find((b) => b.id === record.bankId)
+    if (!bank) return
+    const saved = progress[bank.id]
+    if (!isRecordResumable(record, saved, bank.questions)) return
+    resumePractice(bank)
   }
 
   const applyMergedData = (result: {
@@ -1311,6 +1441,11 @@ export function App() {
       ? banks.find((b) => b.id === view.bankId)
       : undefined
 
+  // 记录行里的「继续」只挂给正停在半路的那一轮：同模式、同题序的记录里取最近更新的一条
+  const resumableRecordId = activeBank
+    ? (findResumableRecord(activeBank, progress[activeBank.id])?.id ?? null)
+    : null
+
   useEffect(() => {
     if (
       (view.name === 'bank' ||
@@ -1395,6 +1530,8 @@ export function App() {
           .sort((a, b) => b.finishedAt - a.finishedAt)}
         onOpenRecord={(record, filter) => openRecord(activeBank.id, record.id, filter)}
         onWrongReplay={(record) => startWrongReplay(record)}
+        resumableRecordId={resumableRecordId}
+        onResumeRecord={resumeRecord}
         onOpenRecords={() => setView({ name: 'bankRecords', bankId: activeBank.id })}
         onOpenQuestions={() => setView({ name: 'bankQuestions', bankId: activeBank.id })}
         onBack={() =>
@@ -1419,6 +1556,8 @@ export function App() {
           openRecord(activeBank.id, record.id, filter, 'bankRecords')
         }
         onWrongReplay={(record) => startWrongReplay(record)}
+        resumableRecordId={resumableRecordId}
+        onResumeRecord={resumeRecord}
         onBack={() => setView({ name: 'bank', bankId: activeBank.id })}
       />
     )
@@ -1490,7 +1629,7 @@ export function App() {
         <PracticePage
           bank={activeBank}
           instantJudge={settings.instantJudge !== false}
-          autoNextOnCorrect={settings.autoNextOnCorrect === true}
+          autoNextOnCorrect={settings.autoNextOnCorrect !== false}
           swipeDistance={settings.swipeDistance}
           hapticsEnabled={settings.hapticsEnabled !== false}
           focusMode={settings.focusMode === true}
@@ -1541,6 +1680,8 @@ export function App() {
             startPractice(activeBank.id, { ...record.config, mode: record.mode })
           }
           onPracticeWrong={() => startWrongReplay(record)}
+          resumable={resumableRecordId === record.id}
+          onResumeRecord={() => resumeRecord(record)}
           onDelete={() => {
             deletePracticeRecord(record.id)
             setView({ name: 'bank', bankId: activeBank.id })

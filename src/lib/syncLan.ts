@@ -59,7 +59,6 @@ export interface SyncSessionState {
   qrText: string
   /** 本机局域网 IPv4 地址（应用端展示给用户手动输入用） */
   localAddrs: string[]
-  answerCode: string
   webRequest: WebSyncRequest | null
 }
 
@@ -118,7 +117,6 @@ const EMPTY_STATE: SyncSessionState = {
   localCode: '',
   qrText: '',
   localAddrs: [],
-  answerCode: '',
   webRequest: null,
 }
 
@@ -327,7 +325,6 @@ export class SyncSession {
       transferDir: '',
       transfer: 0,
       imported: null,
-      answerCode: '',
       devices: [],
     })
     this.handlers.toast('已断开配对', 'info')
@@ -371,7 +368,6 @@ export class SyncSession {
       linkState: 'connecting',
       peerName: qr.device || '对方设备',
       peerPlatform: platformLabel(qr.plat || ''),
-      answerCode: '',
     })
     try {
       // 我是回答方：Chrome 的 host 候选常被 mDNS 隐藏，先让手机告诉我它看到的我的地址
@@ -571,6 +567,10 @@ export class SyncSession {
           return JSON.stringify({ ok: false, error: '当前正在配对中' })
         }
         for (const message of messages) this.handleMessage(message, req.address || '')
+        // 应答必须真的被本机消费（进入 connecting），否则如实回报失败，避免对方空等 25 秒
+        if (this.state.linkState === 'idle') {
+          return JSON.stringify({ ok: false, error: '配对数据未被接受，请让对方重新扫码' })
+        }
         return JSON.stringify({ ok: true })
       }
       if (path === '/api/sync/request' && method === 'POST') {
@@ -640,7 +640,6 @@ export class SyncSession {
       localCode: '',
       qrText: '',
       localAddrs: [],
-      answerCode: '',
       linkState: 'idle',
       peerName: '',
       peerPlatform: '',
@@ -832,7 +831,7 @@ export class SyncSession {
       this.waitTimer = null
       if (this.state.linkState === 'connected') return
       this.patch({
-        error: '连接已超时：请确认两台设备在同一个 Wi-Fi。若页面下方已显示「应答码」，请让对方用「扫码」扫应答码二维码（或粘贴应答码）。',
+        error: '连接已超时：请确认两台设备在同一个 Wi-Fi（或同一热点），并让亮码方保持页面打开后重试。',
         linkState: 'idle',
       })
       this.hardReset()
@@ -903,7 +902,48 @@ export class SyncSession {
       return
     }
 
+    // 扫码/输 IP 的应答方（亮码方）收到对方回传的应答：一次性令牌匹配即视为双方已同意，直接完成 WebRTC 应答
+    if (msg.t === 'tz-join') {
+      if (!msg.inst) return
+      if (
+        this.qrToken &&
+        msg.req === this.qrToken &&
+        msg.room === this.room &&
+        this.state.linkState === 'idle'
+      ) {
+        const answer = this.collect(`q-${this.qrToken}`, msg, address)
+        if (!answer) return
+        this.acceptScanAnswer(answer, msg)
+      }
+      return
+    }
 
+  }
+
+  /** 亮码方接受扫码方的应答：设置远端描述并进入连接等待 */
+  private acceptScanAnswer(answer: string, msg: LanPacket): void {
+    const peer = this.offerPeer
+    if (!peer) return
+    this.qrToken = ''
+    this.stopTimers()
+    this.bridge?.stop()
+    this.patch({
+      linkState: 'connecting',
+      peerName: msg.device || this.state.peerName || '对方设备',
+      peerPlatform: platformLabel(msg.plat || ''),
+      error: '',
+      webRequest: null,
+    })
+    peer
+      .acceptAnswer(answer)
+      .then(() => this.armWaitTimer())
+      .catch((err) => {
+        this.patch({
+          error: err instanceof Error ? err.message : '配对连接失败',
+          linkState: 'idle',
+        })
+        this.hardReset()
+      })
   }
 
   // ---------- 内部：连接状态 ----------
@@ -1003,7 +1043,6 @@ export class SyncSession {
       this.patch({
         linkState: 'connected',
         devices: [],
-        answerCode: '',
         importing: false,
         transferring: false,
         transferDir: '',
@@ -1050,7 +1089,6 @@ export class SyncSession {
       transferDir: '',
       transfer: 0,
       imported: null,
-      answerCode: '',
       devices: [],
     })
     if (this.enabled) void this.start()

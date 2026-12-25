@@ -146,7 +146,7 @@ export function SettingsPage({
     const next = !instantJudge
     onSave({ ...settings, instantJudge: next })
   }
-  const autoNextOnCorrect = settings.autoNextOnCorrect === true
+  const autoNextOnCorrect = settings.autoNextOnCorrect !== false
   const toggleAutoNextOnCorrect = () =>
     onSave({ ...settings, autoNextOnCorrect: !autoNextOnCorrect })
   const hapticsEnabled = settings.hapticsEnabled !== false

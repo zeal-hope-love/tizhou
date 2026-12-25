@@ -5,6 +5,12 @@ export interface AgentBridgeHandlers {
   listBanks: () => unknown
   /** 单个题库的题目列表，带 id 与指纹，供 Agent 检查答案 */
   listQuestions: (bankId: string, options: { limit: number; offset: number }) => unknown
+  /** 向题库追加题目；payload 可以是单题、题目数组或 { questions: [...] } */
+  addQuestions: (bankId: string, payload: unknown) => unknown
+  /** 修改单题的题型 / 题干 / 选项 / 答案 / 解析 / 记忆技巧 */
+  updateQuestion: (bankId: string, questionId: string, patch: unknown) => unknown
+  /** 删除一道或多道题目 */
+  deleteQuestions: (bankId: string, ids: string[]) => unknown
   /** 当前正在做的题：当前题目、模式与本次队列状态 */
   getCurrent: () => unknown
   /** 所有题库的答题记录与答题统计 */
@@ -162,6 +168,32 @@ function dispatch(
     return handlers.deletePracticeRecord(String(record.id ?? ''))
   }
   if (action === 'bank.import') return handlers.importQuestions(payload)
+  if (action === 'question.add') {
+    const record =
+      payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const raw = record.payload ?? record.questions ?? record.question ?? payload
+    return handlers.addQuestions(String(record.bankId ?? ''), raw)
+  }
+  if (action === 'question.update') {
+    const record =
+      payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const rawPatch = record.patch ?? record.question ?? record
+    return handlers.updateQuestion(
+      String(record.bankId ?? ''),
+      String(record.questionId ?? record.id ?? ''),
+      rawPatch,
+    )
+  }
+  if (action === 'question.delete') {
+    const record =
+      payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const rawIds =
+      record.ids ?? (record.questionId ? [record.questionId] : record.id ? [record.id] : [])
+    const ids = Array.isArray(rawIds)
+      ? rawIds.map((item) => String(item)).filter(Boolean)
+      : []
+    return handlers.deleteQuestions(String(record.bankId ?? ''), ids)
+  }
   if (action === 'bank.delete') {
     const record =
       payload && typeof payload === 'object'
@@ -212,10 +244,21 @@ export function installAgentBridge(handlers: AgentBridgeHandlers): () => void {
     }
     const run = (): string => {
       try {
-        const payload =
-          action === 'bank.import'
-            ? JSON.parse(bodyText || '{}')
-            : JSON.parse(metaText || '{}')
+        let payload: unknown = JSON.parse(metaText || '{}')
+        if (action === 'bank.import') {
+          payload = JSON.parse(bodyText || '{}')
+        } else if (action === 'question.add' || action === 'question.update') {
+          // 鸿蒙端：元信息（bankId / questionId）在 meta，题目内容在 body，合并后交给 dispatch
+          const meta = JSON.parse(metaText || '{}') as Record<string, unknown>
+          const body = JSON.parse(bodyText || '{}')
+          if (Array.isArray(body)) {
+            payload = { ...meta, questions: body }
+          } else if (body && typeof body === 'object') {
+            payload = { ...meta, ...(body as Record<string, unknown>) }
+          } else {
+            payload = body
+          }
+        }
         const data = dispatch(action, payload, handlers)
         // 与桌面主进程保持同一响应结构：字段平铺在顶层
         if (data && typeof data === 'object' && !Array.isArray(data)) {

@@ -31,6 +31,39 @@
   color: #2f4bd0;
 }
 
+/* ---------- 继续这一轮（记录行内）：只有停在半路、现场还在的那一轮才出现 ---------- */
+.record-continue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--accent-grad);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.6;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(124, 141, 255, 0.28);
+  transition: filter 0.15s, transform 0.15s;
+}
+
+@media (hover: hover) {
+  .record-continue-chip:hover {
+    filter: brightness(1.08);
+  }
+}
+
+.record-continue-chip:active {
+  transform: scale(0.96);
+}
+
+[data-theme='light'] .record-continue-chip {
+  color: #fff;
+}
+
 .result-wrong-actions {
   display: flex;
   flex-direction: column;

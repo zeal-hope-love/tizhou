@@ -1,7 +1,7 @@
 {
   "name": "tizhou",
   "private": true,
-  "version": "1.5.4",
+  "version": "1.6.0",
   "type": "module",
   "main": "electron/main.cjs",
   "description": "题舟 - 本地优先题库复习工具，AI Agent 直接整理题库",

@@ -1,7 +1,9 @@
 import type {
   PracticeConfig,
+  PracticeProgress,
   PracticeRecord,
   PracticeRecordItem,
+  Question,
   RecordFilter,
 } from '../types'
 import { formatShortDateTime } from './utils'
@@ -226,4 +228,24 @@ export function recordBranchText(
   if (!record.parentRecordId) return ''
   if (!parent) return '错题再练 · 原练习记录已删除'
   return `错题再练 · 来自 ${formatShortDateTime(parent.finishedAt)} ${RECORD_MODE_LABEL[parent.mode]}`
+}
+
+/**
+ * 这条记录是不是「停在半路、现场还存着」的那一轮。
+ * 只有答题 / 背题会在 progress 里保留中途现场（考试有自己的继续答题入口），
+ * 而且要求出题队列与模式都对得上，避免把别的轮次误认成这一条。
+ */
+export function isRecordResumable(
+  record: PracticeRecord,
+  progress: PracticeProgress | undefined | null,
+  questions: Question[],
+): boolean {
+  if (!progress) return false
+  if (record.mode !== 'answer' && record.mode !== 'recite') return false
+  if (progress.mode !== record.mode) return false
+  const valid = new Set(questions.map((q) => q.id))
+  const saved = progress.queueIds.filter((id) => valid.has(id))
+  const recorded = record.items.map((item) => item.questionId).filter((id) => valid.has(id))
+  if (!saved.length || saved.length !== recorded.length) return false
+  return saved.every((id, index) => id === recorded[index])
 }

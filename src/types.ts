@@ -52,7 +52,7 @@ export interface AppSettings {
   agentEnabled: boolean
   /** 答题练习中，单选/判断题选中后是否立即判分（默认开启） */
   instantJudge: boolean
-  /** 答题练习中，答对后是否自动跳到下一题（默认关闭） */
+  /** 答题练习中，答对后是否自动跳到下一题（默认开启） */
   autoNextOnCorrect: boolean
   /** 左右滑动切题的距离档位（默认短） */
   swipeDistance: SwipeDistance
@@ -176,6 +176,8 @@ export type View =
       resume?: {
         queueIds: string[]
         index: number
+        /** 接着原来那条练习记录继续（不新建重复记录） */
+        recordId?: string
         answers?: Record<string, string>
         remainingSeconds?: number
         practice?: PracticeSessionState

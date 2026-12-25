@@ -34,6 +34,11 @@ type Phase = 'checking' | 'latest' | 'available' | 'error'
 
 const REPO_URL = 'https://github.com/zeal-hope-love/tizhou'
 const REPO_TEXT = 'github.com/zeal-hope-love/tizhou'
+// 注意：不要用 https://appgallery.huawei.com/app/C<appId> 这种 web appId 形式，
+// 真机实测会被判「此应用暂不支持在当前设备安装」。bundleName 形式才正常。
+const APP_MARKET_URL = 'https://appgallery.huawei.com/app/detail?id=com.tizhou.app'
+const APP_MARKET_DEEP = 'store://appgallery.huawei.com/app/detail?id=com.tizhou.app'
+const APP_MARKET_TEXT = '华为应用市场'
 const INTRO_SITE_URL = 'https://37pfcv8y1ujb9loz0en.traesite.cn'
 const INTRO_SITE_TEXT = '37pfcv8y1ujb9loz0en.traesite.cn'
 
@@ -286,6 +291,21 @@ export function AboutPage({ onBack, onShowIntro }: Props) {
             href={INTRO_SITE_URL}
             onOpen={(event) => requestExternal(event, '作品介绍页', INTRO_SITE_URL)}
           />
+          {platform === 'harmony' && (
+            <LinkCard
+              icon={<Download size={22} aria-hidden="true" />}
+              title="华为应用市场"
+              subtitle="检查更新 / 前往商店页面"
+              href={platform === 'harmony' ? APP_MARKET_DEEP : APP_MARKET_URL}
+              onOpen={(event) =>
+                requestExternal(
+                  event,
+                  APP_MARKET_TEXT,
+                  platform === 'harmony' ? APP_MARKET_DEEP : APP_MARKET_URL,
+                )
+              }
+            />
+          )}
         </div>
         <div className="about-links">
           {platform === 'desktop' && (

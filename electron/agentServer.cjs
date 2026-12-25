@@ -45,7 +45,7 @@ const CORS_HEADERS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers':
     'authorization, content-type, x-tizhou-token, x-tizhou-agent, x-tizhou-model',
-  'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+  'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   'access-control-max-age': '86400',
 }
 
@@ -80,7 +80,16 @@ function describeAction(method, path) {
     if (m === 'GET') return '查看练习记录详情'
     if (m === 'DELETE') return '删除练习记录'
   }
-  if (/^\/api\/agent\/banks\/[^/]+\/questions$/.test(p)) return '读取题目'
+  if (/^\/api\/agent\/banks\/[^/]+\/questions$/.test(p)) {
+    if (m === 'GET') return '读取题目'
+    if (m === 'POST') return '添加题目'
+    return m + ' ' + p
+  }
+  if (/^\/api\/agent\/banks\/[^/]+\/questions\/delete$/.test(p) && m === 'POST') return '批量删除题目'
+  if (/^\/api\/agent\/banks\/[^/]+\/questions\/[^/]+$/.test(p)) {
+    if (m === 'PATCH') return '修改题目'
+    if (m === 'DELETE') return '删除题目'
+  }
   if (/^\/api\/agent\/banks\/[^/]+\/folder$/.test(p)) return '移动题库到文件夹'
   if (/^\/api\/agent\/banks\/[^/]+$/.test(p) && m === 'DELETE') return '删除题库'
   if (p === '/api/agent/folders') {
@@ -620,6 +629,78 @@ function createAgentServer({ userDataDir, getWindow, version }) {
         return
       }
 
+      if (req.method === 'POST' && questionsMatch) {
+        const bankId = decodeURIComponent(questionsMatch[1])
+        const text = await readBody(req)
+        if (!text.trim()) {
+          sendJson(res, 400, { ok: false, error: '请求体为空，请提交题目 JSON' })
+          return
+        }
+        let payload
+        try {
+          payload = JSON.parse(text)
+        } catch {
+          sendJson(res, 400, { ok: false, error: '请求体不是有效的 JSON' })
+          return
+        }
+        const data = await requestRenderer('question.add', { bankId, payload })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      const questionBatchDeleteMatch = pathname.match(
+        /^\/api\/agent\/banks\/([^/]+)\/questions\/delete$/,
+      )
+      if (req.method === 'POST' && questionBatchDeleteMatch) {
+        const bankId = decodeURIComponent(questionBatchDeleteMatch[1])
+        const text = await readBody(req)
+        let payload = {}
+        try {
+          payload = text.trim() ? JSON.parse(text) : {}
+        } catch {
+          payload = {}
+        }
+        const rawIds = payload && typeof payload === 'object' ? payload.ids : []
+        const ids = Array.isArray(rawIds)
+          ? rawIds.map((item) => String(item)).filter(Boolean)
+          : []
+        if (!ids.length) {
+          sendJson(res, 400, { ok: false, error: '请求体需要 ids 数组（要删除的题目 id）' })
+          return
+        }
+        const data = await requestRenderer('question.delete', { bankId, ids })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
+      const questionItemMatch = pathname.match(/^\/api\/agent\/banks\/([^/]+)\/questions\/([^/]+)$/)
+      if (questionItemMatch && req.method === 'PATCH') {
+        const bankId = decodeURIComponent(questionItemMatch[1])
+        const questionId = decodeURIComponent(questionItemMatch[2])
+        const text = await readBody(req)
+        if (!text.trim()) {
+          sendJson(res, 400, { ok: false, error: '请求体为空，请提交要修改的字段' })
+          return
+        }
+        let payload
+        try {
+          payload = JSON.parse(text)
+        } catch {
+          sendJson(res, 400, { ok: false, error: '请求体不是有效的 JSON' })
+          return
+        }
+        const data = await requestRenderer('question.update', { bankId, questionId, patch: payload })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+      if (questionItemMatch && req.method === 'DELETE') {
+        const bankId = decodeURIComponent(questionItemMatch[1])
+        const questionId = decodeURIComponent(questionItemMatch[2])
+        const data = await requestRenderer('question.delete', { bankId, ids: [questionId] })
+        sendJson(res, 200, { ok: true, ...(data || {}) })
+        return
+      }
+
       const bankMatch = pathname.match(/^\/api\/agent\/banks\/([^/]+)$/)
       if (req.method === 'DELETE' && bankMatch) {
         const bankId = decodeURIComponent(bankMatch[1])
@@ -735,6 +816,10 @@ function createAgentServer({ userDataDir, getWindow, version }) {
           'POST /api/agent/practice-records/:id/wrong-replay',
           'DELETE /api/agent/practice-records/:id',
           'GET /api/agent/banks/:id/questions',
+          'POST /api/agent/banks/:id/questions',
+          'PATCH /api/agent/banks/:id/questions/:questionId',
+          'DELETE /api/agent/banks/:id/questions/:questionId',
+          'POST /api/agent/banks/:id/questions/delete',
           'DELETE /api/agent/banks/:id',
           'GET /api/agent/folders',
           'POST /api/agent/folders',
